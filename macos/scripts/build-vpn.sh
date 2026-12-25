@@ -40,6 +40,11 @@ cp ../ios/Configuration/ThirdPartyNotices.txt "$app/Contents/Resources/"
 # A local build is deliberately not entitled to activate a VPN. Release signing adds validated profiles/entitlements.
 codesign --force --sign - --options runtime "$ext"
 bash scripts/build-safari.sh "$app"
+# The brand colour and the other compiled assets (build.sh does the same for the preview app).
+xcrun actool Resources/Assets.xcassets --compile "$app/Contents/Resources" --platform macosx --minimum-deployment-target 14.0 --output-format human-readable-text --notices --warnings >/dev/null
+for table in IPv4.bin IPv6.bin; do
+    [ -s "Resources/Geo/$table" ] || { echo "Resources/Geo/$table is missing or empty: the app would ship without country lookups. Run scripts/build-geo.py (inputs are listed at its top)." >&2; exit 1; }
+done
 cp -R Resources/Geo "$app/Contents/Resources/"
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"

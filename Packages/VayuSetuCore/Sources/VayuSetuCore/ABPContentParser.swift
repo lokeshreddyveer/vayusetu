@@ -35,6 +35,9 @@ public enum ABPContentParser {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("!") || line.hasPrefix("[") { continue }
             if let range = line.range(of: "##") , !line.contains("#@#") {
+                // "########" and "### Version" are comment banners in hosts files, not a selector for an element.
+                let rest = line[range.upperBound...]
+                if let first = rest.first, first.isWhitespace || (first == "#" && !(rest.dropFirst().first.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" } ?? false)) { continue }
                 if let hide = elementHide(domains: String(line[..<range.lowerBound]), selector: String(line[range.upperBound...])) {
                     if hide.domains.isEmpty { generic.append(hide.selector) } else {
                         let key = (hide.negated ? "~" : "") + hide.domains.joined(separator: ",")
@@ -43,7 +46,8 @@ public enum ABPContentParser {
                 } else { result.unsupported += 1 }
                 continue
             }
-            if line.contains("#?#") || line.contains("#@#") || line.contains("#$#") || line.contains("#%#") || line.contains("#@?#") { result.unsupported += 1; continue }
+            if line.contains("#?#") || line.contains("#@#") || line.contains("#$#") || line.contains("#%#") || line.contains("#@?#") || line.contains("#$?#") || line.contains("#@$?#") || line.contains("#@%#") || line.contains("#@$#") || line.contains("$$") || line.contains("$@$") { result.unsupported += 1; continue }
+            if line.hasPrefix("#") { continue }                       // a "#" line that is not an element rule is a comment, as FilterParser reads it
             switch networkRule(line) {
             case .skip: continue                                      // a plain ||domain^ is already a domain rule
             case .unsupported: result.unsupported += 1
@@ -100,6 +104,10 @@ public enum ABPContentParser {
             if !parts.isEmpty, parts.allSatisfy({ looksLikeOption($0) }) { options = parts; line = String(line[..<dollar]) }
         }
         guard !line.isEmpty, !(line.hasPrefix("/") && line.hasSuffix("/") && line.count > 2) else { return .unsupported }   // regex rule
+        // AdGuard writes "||host^|" for the end of the host; for a whole-domain rule that is the same as "||host^".
+        if line.hasPrefix("||"), line.hasSuffix("^|"), !line.dropFirst(2).dropLast(2).contains(where: { "/*?".contains($0) }) { line.removeLast() }
+        // A bare hostname or a hosts-file line is a domain rule for FilterParser; read here it would become an unanchored match on any URL containing the name.
+        if options.isEmpty, !isAllow, Self.isPlainDomainLine(line) { return .skip }
         var loadType: String?; var resourceTypes: [String] = []; var ifDomains: [String] = []; var unlessDomains: [String] = []; var caseSensitive = false
         for option in options {
             let negated = option.hasPrefix("~"); let name = negated ? String(option.dropFirst()) : option
@@ -137,6 +145,16 @@ public enum ABPContentParser {
         if caseSensitive { trigger["url-filter-is-case-sensitive"] = true }
         guard let rule = json(["trigger": trigger, "action": ["type": isAllow ? "ignore-previous-rules" : "block"]]) else { return .unsupported }
         return isAllow ? .allow(rule) : .block(rule)
+    }
+    private static func isPlainDomainLine(_ line: String) -> Bool {
+        let fields = line.split(whereSeparator: \.isWhitespace)
+        if let first = fields.first, ["0.0.0.0", "127.0.0.1", "127.0.1.1", "255.255.255.255", "::", "::1", "fe80::1%lo0"].contains(String(first)) { return true }
+        guard fields.count == 1, let word = fields.first, !word.contains(where: { "/*^|$?=&:~@".contains($0) }), validDomain(String(word)) else { return false }
+        // Real host labels only: "-ad-banner." and ".adserver." are substring patterns, not domains, and stay URL rules.
+        let labels = word.split(separator: ".", omittingEmptySubsequences: false)
+        // "adsbygoogle.js" or "banner.gif" is a file name inside a URL, not a host.
+        if let ext = labels.last, ["js", "gif", "png", "jpg", "jpeg", "css", "html", "htm", "php", "swf", "svg", "json", "xml", "txt"].contains(String(ext)) { return false }
+        return labels.count >= 2 && labels.allSatisfy { !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasSuffix("-") }
     }
     private static func looksLikeOption(_ part: String) -> Bool {
         let name = part.hasPrefix("~") ? String(part.dropFirst()) : part

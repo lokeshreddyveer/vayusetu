@@ -860,7 +860,7 @@ struct VSWebsiteExceptionsScreen: View {
                                 Text(rule.enabled == false ? "Blocking is back on for this site" : "Blocking is off for this site").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
-                            Toggle("", isOn: Binding(get: { rule.enabled != false }, set: { on in Task { await filtering.upsertRule(id: rule.id, domain: rule.domain, action: .allow, scope: rule.scope, enabled: on, source: FilteringController.siteExceptionSource) } })).labelsHidden().disabled(filtering.busy)
+                            Toggle("Allow \(rule.domain)", isOn: Binding(get: { rule.enabled != false }, set: { on in Task { await filtering.upsertRule(id: rule.id, domain: rule.domain, action: .allow, scope: rule.scope, enabled: on, source: FilteringController.siteExceptionSource) } })).labelsHidden().disabled(filtering.busy)
                             Button { Task { await filtering.removeRule(rule.id) } } label: { Image(systemName: "trash").font(.system(size: 16)).foregroundStyle(.red).frame(width: 36, height: 44) }.buttonStyle(VSPlainButtonStyle()).disabled(filtering.busy).accessibilityLabel("Delete \(rule.domain)")
                         }.frame(minHeight: 52)
                     }
@@ -924,7 +924,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
         guard !running else { return }
         dnsMatcher = dnsFiltering ? filtering.dnsRuleSnapshot() : nil
         running = true; progress = 0; verdicts = [:]; message = ""
-        defer { running = false }
+        defer { if Task.isCancelled { verdicts = [:]; message = "The test was stopped before it finished." }; running = false }
         let lists = await filtering.compiledRuleListsForTest()
         rulesInTest = lists.count
         let with = makeView(lists), without = makeView([])
@@ -955,6 +955,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
             let toProbe = testTargets.map(\.host).filter { !dnsBlocked.contains($0) }
             let batches = stride(from: 0, to: toProbe.count, by: 160).map { Array(toProbe[$0..<min($0 + 160, toProbe.count)]) }
             for (position, batch) in batches.enumerated() {
+                if Task.isCancelled { await filtering.removeTestRuleLists(); return }
                 let answers = await states(batch, in: without)
                 for (host, answer) in answers where answer == "allowed" { reachable.insert(host) }
                 progress = 0.5 * Double(position + 1) / Double(batches.count)
@@ -965,6 +966,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
         let probeNow = testTargets.filter { reachable.contains($0.host) }
         let rounds = stride(from: 0, to: probeNow.count, by: 160).map { Array(probeNow[$0..<min($0 + 160, probeNow.count)]) }
         for (position, round) in rounds.enumerated() {
+            if Task.isCancelled { await filtering.removeTestRuleLists(); return }
             var answers = await states(round.map(\.host), in: with)
             let slow = round.map(\.host).filter { answers[$0] == "timeout" || answers[$0] == nil }
             if !slow.isEmpty { for (host, answer) in await states(slow, in: with) { answers[host] = answer } }      // one retry for hosts that were only slow
@@ -990,6 +992,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
     }
     private func makeView(_ lists: [WKContentRuleList]) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()      // a test that contacts tracker hosts must not keep their cookies
         for list in lists { config.userContentController.add(list) }
         return WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
     }
@@ -1009,7 +1012,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
             if let typed = result as? [String: String] { return typed }
             if let loose = result as? [String: Any] { return loose.compactMapValues { $0 as? String } }
             lastError = "The test page returned no result."
-        } catch { lastError = error.localizedDescription }
+        } catch { if !Task.isCancelled { lastError = error.localizedDescription } }
         return [:]
     }
 }
@@ -1041,7 +1044,8 @@ struct VSAdblockTestScreen: View {
         let verdicts = items.compactMap { runner.verdicts[$0.id] }.filter { $0 != .unreachable }
         return (verdicts.filter { $0 == .blockedByRules || $0 == .blockedOther }.count, verdicts.count)
     }
-    private func runTest() { Task { await runner.run(filtering: filtering, dnsFiltering: dnsOn, mode: VSFilterModePicker.name(filtering.configuration)) } }
+    @State private var runTask: Task<Void, Never>?
+    private func runTest() { guard !runner.running else { return }; runTask = Task { await runner.run(filtering: filtering, dnsFiltering: dnsOn, mode: VSFilterModePicker.name(filtering.configuration)) } }
     private var tint: Color { runner.percent >= 80 ? .green : runner.percent >= 50 ? .orange : .red }
     var body: some View {
         ScrollView {
@@ -1117,7 +1121,7 @@ struct VSAdblockTestScreen: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).vsCard()
                 TestHost(view: runner.container).frame(width: 1, height: 1).opacity(0.01).accessibilityHidden(true)
             }.padding(.horizontal, 16).padding(.bottom, 110)
-        }.vsHeader("Adblock Test", "Real ad, tracker and analytics requests, with and without your rules.").scrollIndicators(.hidden).background(VSDesign.background).vsInlineTitle().task { filtering.loadTestHistory() }
+        }.onDisappear { runTask?.cancel() }.vsHeader("Adblock Test", "Real ad, tracker and analytics requests, with and without your rules.").scrollIndicators(.hidden).background(VSDesign.background).vsInlineTitle().task { filtering.loadTestHistory() }
     }
     @State private var openRun: UUID?
     @State private var showAllRuns = false

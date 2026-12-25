@@ -37,7 +37,7 @@ struct VSHomeScreen: View {
                 if !store.protectionNotice.isEmpty { Label(store.protectionNotice, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("HomeProtectionNotice") }
                 if !TunnelController.available { Text("VPN connections require the signed VPN build. Profiles and diagnostics remain available.").font(.footnote).foregroundStyle(.secondary) }
             }.padding(16).frame(maxWidth: 820).frame(width: geometry.size.width)
-        }.scrollIndicators(.hidden).background(VSDesign.background) }
+        }.scrollIndicators(.hidden).background(VSDesign.background).onAppear { live.start() }.onDisappear { live.stop() } }
         .sheet(isPresented: $showingModes) { VSProtectionModeSheet(store: store, connectsAfterChoosing: modeSheetConnects).vsDialogHost().vsSheetChrome([.fraction(0.86), .large]) }
         #if os(iOS)
         .navigationTitle("").toolbar(.hidden, for: .navigationBar)
@@ -277,7 +277,7 @@ struct VSSettingsScreen: View {
     @ObservedObject var tunnel: TunnelController
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("live-activity-enabled") private var liveActivityEnabled = false
-    @StateObject private var checksNetwork = NetworkDiagnostics()
+    @StateObject private var checksNetwork = NetworkDiagnostics.shared
     @State private var removing = false
     var locked: Bool { tunnel.running || tunnel.busy || store.connectionOperation }
     var body: some View {
@@ -525,8 +525,8 @@ struct VSSecurityCenter: View {
                 Text("On-demand reconnect is enabled for strict routing. iOS still keeps some network-control and captive-portal traffic outside a personal packet tunnel.").font(.footnote).foregroundStyle(.secondary)
             }
             VSSection {
-                TextField("https://your-domain.example", text: $observerURL)
-                TextField("Expected VPN exit IP (optional)", text: $expectedExit)
+                TextField("https://your-domain.example", text: $observerURL).vsInput().vsURLKeyboard()
+                TextField("Expected VPN exit IP (optional)", text: $expectedExit).vsInput()
                 HStack { Button("Save endpoint") { saveObserver() }.disabled(!validObserverURL); Button(observerRunning ? "Checking…" : "Observe this connection") { Task { await runObserver() } }.disabled(observerRunning || !validObserverURL) }
                 Text(observerMessage).font(.footnote).foregroundStyle(observerMessage.contains("mismatch") ? .orange : .secondary)
                 if !observerAddress.isEmpty { VSRow(title: "Observer saw", icon: "globe", value: observerAddress) }
@@ -750,15 +750,19 @@ struct VSProtectionModeSheet: View {
     @Published private(set) var up: Double?
     private var meter = InterfaceSpeedMeter()
     private var task: Task<Void, Never>?
-    init() { start() }
     deinit { task?.cancel() }
+    /// Sampling runs only while Home is showing, so no other tab pays for a once-a-second redraw of Home.
     func start() {
         guard task == nil else { return }
         task = Task { [weak self] in
             while !Task.isCancelled {
-                if let self, let sample = self.meter.sample() { self.down = sample.down; self.up = sample.up }
+                if let self, let sample = self.meter.sample() {
+                    if self.down != sample.down { self.down = sample.down }
+                    if self.up != sample.up { self.up = sample.up }
+                }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
+    func stop() { task?.cancel(); task = nil; meter = InterfaceSpeedMeter(); down = nil; up = nil }
 }

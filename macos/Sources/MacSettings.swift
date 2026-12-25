@@ -14,7 +14,7 @@ struct MacSettings: View {
     @AppStorage("rebinding-protection") private var rebindingProtection = true
     @AppStorage("tamper-alerts") private var tamperAlerts = true
     @AppStorage("stall-domains") private var stallDomains = false
-    @StateObject private var checksNetwork = NetworkDiagnostics()
+    @StateObject private var checksNetwork = NetworkDiagnostics.shared
     @State private var removing = false
     private var locked: Bool { tunnel.running || tunnel.busy || store.connectionOperation }
     private var version: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "Development" }

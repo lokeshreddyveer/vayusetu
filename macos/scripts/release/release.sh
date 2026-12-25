@@ -71,6 +71,7 @@ preflight() {
     for f in scripts/build-vpn.sh scripts/release/sign-devid.sh scripts/release/notarize.sh tools/verify-release.sh tools/check-versions.py "$version_file"; do [[ -f "$f" ]] || bad "$f"; done
     [[ -f "$root/ios/build/patched-go/.prepared" ]] || bad "the prepared Go runtime (build the iOS extension once, see build-vpn.sh)"
     python3 tools/check-versions.py >/dev/null || bad "consistent versions (run macos/tools/check-versions.py)"
+    for table in IPv4.bin IPv6.bin; do [[ -s "Resources/Geo/$table" ]] || bad "Resources/Geo/$table (country lookup table; run scripts/build-geo.py)"; done
     local free_kb; free_kb="$(df -k . | awk 'NR==2{print $4}')"
     [[ "$free_kb" -gt 5000000 ]] || bad "5 GB of free disk space (have $((free_kb/1048576)) GB)"
     if [[ -e "$dmg" ]]; then echo "NOTE  $dmg already exists and will be replaced" >&2; fi
@@ -105,6 +106,7 @@ step() { # step <name> <command...>: runs one stage, logs it, records "name 0" o
     else local rc=$?; echo "$name $rc" >> "$status"; tail -15 "$logs/$name.log" >&2; fail "$name failed (exit $rc); full log: $mac/$logs/$name.log"; fi
 }
 
+step preview  bash scripts/build.sh      # build-vpn.sh reads the preview app's Info.plist and icon
 step vpn      bash scripts/build-vpn.sh
 step sign     bash scripts/release/sign-devid.sh
 [[ -f "$dmg" ]] || fail "signing finished but $dmg was not produced (the name comes from $version_file)"

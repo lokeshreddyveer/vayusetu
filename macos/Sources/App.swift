@@ -11,6 +11,7 @@ enum Page: String, CaseIterable, Identifiable {
 @main struct VayuSetuMac: App {
     init() {
         CrashTrace.install()
+        DispatchQueue.main.async { LinkConfirmation.ensureToken() }      // the automation scripts read this token to send links without a prompt
         // A menu-bar app with its window closed looks idle, and macOS then quits it ("terminate after last window"), which also loses any
         // vayusetu:// command sent to it. VayuSetu keeps running until the user quits it.
         ProcessInfo.processInfo.disableAutomaticTermination("VayuSetu stays running in the menu bar")
@@ -33,7 +34,11 @@ enum Page: String, CaseIterable, Identifiable {
                                         onFailure: { reason in store.tunnel.record("Protection request from link finished: not started (\(reason))", severity: .error, category: "protection"); continuation.resume() })
                 }
             }
-            else if parts[1] == "off" { await store.powerOffNetwork(source: "link") }
+            else if parts[1] == "off" {
+                let running = store.observedSelection.target
+                if running.vpn || running.dns || store.networkActive { guard LinkConfirmation.approve("turn off the VPN and encrypted DNS", for: url) else { return } }
+                await store.powerOffNetwork(source: "link")
+            }
             return
         }
         let pill: ProtectionPill, control: ProtectionControl
@@ -45,6 +50,9 @@ enum Page: String, CaseIterable, Identifiable {
         }
         // "on" and "off" are explicit values and "toggle" is relative to what is running now. Asking for what is already so changes nothing.
         guard let wanted = ProtectionRequestPolicy.linkValue(parts[1], control: control, observed: store.observedSelection.target) else { return }
+        let running = store.observedSelection.target
+        let isOn = control == .vpn ? running.vpn : control == .dns ? running.dns : running.adblock
+        if !wanted, isOn, !LinkConfirmation.approve("turn off \(parts[0] == "adblock" ? "ad blocking" : parts[0] == "dns" ? "encrypted DNS" : "the VPN")", for: url) { return }
         if pill == .adblock { await store.setPill(pill, enabled: wanted, source: "link") }
         else {
             await withCheckedContinuation { continuation in
@@ -76,7 +84,7 @@ struct DesktopView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var extensions: ExtensionManager
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     @StateObject private var preferences = DesktopPreferences()
     @ObservedObject var filterClient: FilterClient
     @StateObject private var wifi = WiFiWatcher()

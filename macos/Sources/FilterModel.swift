@@ -508,6 +508,20 @@ struct AddressRange {
 
 /// Reads a block or allow list in the formats people actually find: a hosts file, one name per line, or an ad-blocker `||name^` list.
 enum NetListParser {
+    /// Blocks that cover most of the network or every name: an address prefix shorter than /8 (IPv4) or /16 (IPv6), and all-wildcard patterns.
+    static func isOverWide(_ name: String) -> Bool {
+        if name.allSatisfy({ $0 == "*" || $0 == "." || $0 == ":" }) { return true }
+        if let slash = name.lastIndex(of: "/"), let bits = Int(name[name.index(after: slash)...]) {
+            return bits < (name.contains(":") ? 16 : 8)
+        }
+        // A span "first-last" whose first number differs between the two ends covers many networks.
+        let ends = name.split(separator: "-", omittingEmptySubsequences: false)
+        if ends.count == 2, NetRuleEngine.isAddress(String(ends[0])), NetRuleEngine.isAddress(String(ends[1])) {
+            let lead: (Substring) -> Substring = { $0.split(whereSeparator: { $0 == "." || $0 == ":" }).first ?? "" }
+            return lead(ends[0]) != lead(ends[1])
+        }
+        return false
+    }
     static func parse(_ text: String, limit: Int = NetList.maximumEntries) -> [String] {
         var out: [String] = []; var seen = Set<String>()
         let skip: Set<String> = ["localhost", "local", "broadcasthost", "localhost.localdomain", "ip6-localhost", "ip6-loopback", "0.0.0.0"]
@@ -529,6 +543,7 @@ enum NetListParser {
             for token in tokens {
                 let name = NetRuleEngine.normalise(token)
                 guard !skip.contains(name), !name.hasPrefix("ip6-"), NetRuleEngine.isValidDestination(name), name != "*" else { continue }
+                if isOverWide(name) { continue }                      // "0.0.0.0/0" and "::/0" are every address; a downloaded list must not be able to block the whole network
                 if !NetRuleEngine.isAddress(name), !name.contains("/"), !name.contains("*"), !name.contains(".") { continue }   // a bare label such as "com" would block everything
                 if seen.insert(name).inserted { out.append(name); if out.count >= limit { return out } }
             }
@@ -600,4 +615,28 @@ struct NetListIndex {
     func setLists(_ data: Data, reply: @escaping (Bool) -> Void)
     func usage(reply: @escaping (Data) -> Void)
     func audit(reply: @escaping (Data) -> Void)
+}
+
+
+/// Which Apple-signed programs are not trusted just for being Apple's: shells, interpreters and command-line network tools can be pointed at anything.
+/// Names are compared in lower case with a version suffix removed, so "Python", "python3.12" and "perl5.38" count as the interpreters they are.
+enum AppleSignedTrust {
+    private static let tools: Set<String> = ["curl", "wget", "osascript", "osacompile", "python", "ruby", "perl", "php", "lua", "tclsh", "wish", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "rsync",
+                                             "ftp", "telnet", "nscurl", "swift", "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "node", "java", "jshell",
+                                             "openssl", "git", "dig", "nslookup", "host", "expect", "tftp", "hdiutil", "ldapsearch", "snmpget", "snmpwalk", "xmllint", "swift-frontend"]
+    private static func stripped(_ text: String) -> String {
+        var name = text.lowercased()
+        while let last = name.last, last.isNumber || last == "." { name.removeLast() }
+        return name
+    }
+    /// Command-line tools that Apple signs can still be driven by anyone, so they are judged by name and by signing identifier ("com.apple.curl").
+    static func isTrustedByDefault(appName: String, identifier: String = "") -> Bool {
+        if tools.contains(stripped(appName)) { return false }
+        if let last = identifier.split(separator: ".").last {
+            let word = stripped(String(last))
+            if tools.contains(word) || word.hasPrefix("git-remote") { return false }
+        }
+        if stripped(appName).hasPrefix("git-remote") { return false }
+        return true
+    }
 }

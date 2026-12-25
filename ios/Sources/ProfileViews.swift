@@ -46,7 +46,7 @@ struct VSProfilesScreen: View {
     @State private var switchingNative: ManualVPNDraftSummary?
     @State private var deletingNative: ManualVPNDraftSummary?
     @State private var showingQRScanner = false
-    @StateObject private var diagnosticsNetwork = NetworkDiagnostics()
+    @StateObject private var diagnosticsNetwork = NetworkDiagnostics.shared
     @State private var scannedConfiguration: String?
     @State private var qrProfile: SavedProfile?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

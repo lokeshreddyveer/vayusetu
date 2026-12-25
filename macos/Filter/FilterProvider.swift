@@ -190,8 +190,7 @@ final class FilterStore {
         if settings.mode == .blockAll { return finish(flow, info, .block, rule: nil, list: nil) }
         // Explicit rules always precede system trust. A signing identifier is
         // chosen by the developer and is not proof that Apple signed a process.
-        let trusted = settings.allowAppleSigned && info.valid && info.appleSigned &&
-            !["curl", "wget", "osascript", "python", "python3", "ruby", "perl", "nc", "netcat", "ssh", "bash", "sh", "zsh"].contains(info.appName)
+        let trusted = settings.allowAppleSigned && info.valid && info.appleSigned && AppleSignedTrust.isTrustedByDefault(appName: info.appName, identifier: info.app)
         if trusted && (settings.mode == .passive || (settings.defaultAction == .allow && settings.askPolicy == .newApplication)) { return finish(flow, info, .allow, rule: nil, list: nil) }
         if !info.outbound { return finish(flow, info, settings.inboundAction ?? settings.defaultAction, rule: nil, list: nil) }
         if settings.mode == .passive {
@@ -324,9 +323,20 @@ final class FilterStore {
         return true
     }
     func releaseAll() {
-        saveHistory(); writeAudit()
-        lock.lock(); let items = waiting; waiting = [:]; lock.unlock()
-        for (_, item) in items { item.timer?.cancel(); provider?.resumeFlow(item.flow, with: NEFilterNewFlowVerdict.allow()) }
+        // Nobody is left to answer: each waiting connection gets what the "when VayuSetu can't ask you" setting says, and is listed like any other.
+        lock.lock()
+        let items = waiting; waiting = [:]
+        var verdicts: [(NEFilterFlow, NEFilterNewFlowVerdict)] = []
+        for (_, item) in items {
+            item.timer?.cancel()
+            let q = item.question
+            let info = FlowInfo(app: q.app, appName: q.appName, host: q.host, port: q.port, proto: q.proto, outbound: true, team: q.team, valid: q.identity != "Invalid signature", parent: q.parent)
+            verdicts.append((item.flow, unattendedLocked(item.flow, info)))
+        }
+        let provider = self.provider
+        lock.unlock()
+        for (flow, verdict) in verdicts { provider?.resumeFlow(flow, with: verdict) }
+        saveHistory(); writeAudit()      // after the decisions above, so they reach disk when the filter stops
     }
 
     // MARK: For the app
@@ -435,7 +445,7 @@ final class FilterService: NSObject, NSXPCListenerDelegate, VayuFilterXPC {
     func pending(reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.pendingQuestions())) ?? Data("[]".utf8)) }
     func answer(_ id: Int64, allow: Bool, remember: Bool, reply: @escaping (Bool) -> Void) { reply(store.resolve(id, settings: allow, remember: remember)) }
     func answerWithRule(_ id: Int64, allow: Bool, rule: Data, reply: @escaping (Bool) -> Void) {
-        reply(store.resolve(id, settings: allow, remember: false, rule: try? decoder.decode(NetRule.self, from: rule)))
+        reply(store.resolve(id, settings: allow, remember: false, rule: (try? decoder.decode(NetRule.self, from: rule)).flatMap { NetRuleEngine.isValidRule($0) ? $0 : nil }))
     }
     func clearFlows(reply: @escaping (Bool) -> Void) { store.clearFlows(); reply(true) }
     func lists(reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.currentLists())) ?? Data("[]".utf8)) }

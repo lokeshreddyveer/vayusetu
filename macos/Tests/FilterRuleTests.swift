@@ -9,6 +9,15 @@ import Foundation
         var denyAll = FilterSettings(); denyAll.defaultAction = .block
         func decide(_ app: String, _ host: String, _ rules: [NetRule], port: String = "443", _ s: FilterSettings = allowAll) -> NetAction { NetRuleEngine.decide(app: app, host: host, port: port, rules: rules, settings: s).action }
 
+        // A downloaded list can name ranges, but never every address
+        check(NetListParser.parse("0.0.0.0/0\n::/0\n10.0.0.0/8\n").contains("10.0.0.0/8") && !NetListParser.parse("0.0.0.0/0\n::/0\n").contains { $0.hasSuffix("/0") })
+
+        check(NetListParser.parse("128.0.0.0/1\n8.0.0.0/7\n2000::/3\n*.*\n**\n0.0.0.0-255.255.255.255\n").isEmpty)
+        check(NetListParser.parse("1.0.0.0-223.255.255.255\n*:*\n").isEmpty)
+        check(NetListParser.parse("www.google-analytics.com\npixel.ad-network.com\n").count == 2)
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "git-remote-https", identifier: "com.apple.git-remote-http"))
+        check(NetListParser.parse("192.168.0.0/16\n2001:db8::/32\n").count == 2)
+
         // No rules: the default applies
         check(decide("com.apple.Safari", "example.com", []) == .allow && decide("com.apple.Safari", "example.com", [], denyAll) == .block)
         // An app rule applies to that app only

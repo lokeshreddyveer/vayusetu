@@ -26,6 +26,9 @@ import Foundation
         check(String(data: fit2.data, encoding: .utf8)!.contains("keep\\\\.net") && String(data: fit2.data, encoding: .utf8)!.contains("mine\\\\.net"))
         // Page-element rules must never become whole-site blocks (this once blocked github.com, reddit.com and google.com)
         let mixed = "||ads.example.com^\ngithub.com##.sidebar-ad\nreddit.com#@#.promo\ngoogle.com#?#div:has(.x)\n##.banner\nwww.bbc.com#$#abort-on-property-read x\nwikipedia.org#%#//scriptlet('x')\n0.0.0.0 tracker.example.net\n"
+        // AdGuard's "||host^|" means the same as "||host^": its exception must reach the engine
+        let adguard = try! FilterParser.parse(Data("||a.example.com^\n@@||a.example.com^|\n||b.example.com^|\n".utf8), source: "ag")
+        check(adguard.rules.count == 3 && adguard.rules.contains { $0.domain == "a.example.com" && $0.action == .allow } && adguard.rules.contains { $0.domain == "b.example.com" && $0.action == .block })
         let parsedMixed = try! FilterParser.parse(Data(mixed.utf8), source: "t")
         check(Set(parsedMixed.rules.map(\.domain)) == ["ads.example.com", "tracker.example.net"] && parsedMixed.rejected >= 5)
         check((try? FilterDomain.normalize("github.com##.ad")) == nil && (try? FilterDomain.normalize("example.com#fragment")) == nil && (try? FilterDomain.normalize("example.com?x=1")) == nil)

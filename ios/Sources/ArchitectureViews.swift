@@ -10,7 +10,7 @@ import NetworkExtension
 struct VSConnectionDetailsScreen: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     private var profile: SavedProfile? { store.profiles.first(where: { $0.id == tunnel.configuredProfile }) ?? store.active }
     private var counters: TunnelCounterSample? { tunnel.observedCounters() }
     private var isWireGuard: Bool { tunnel.protocolName == "WireGuard" }
@@ -167,7 +167,7 @@ private struct HomeActivitySummary: Identifiable {
 struct VSPrivacyLockScreen: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     @AppStorage("privacy-lock-relaxed") private var relaxed = false
     @State private var relaxing = false
     @State private var restoring = false

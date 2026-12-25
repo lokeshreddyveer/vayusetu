@@ -173,7 +173,8 @@ import SwiftUI
         ticks += 1
         if ticks % 5 == 0, let d = await ask({ $0.usage(reply: $1) }), let u = try? JSONDecoder().decode(FilterUsage.self, from: d), u != usage { usage = u }
         if first, let d = await ask({ $0.audit(reply: $1) }), let a = try? JSONDecoder().decode([FilterAuditRecord].self, from: d) { audit = a }
-        if ticks % 600 == 1 { await refreshDueLists() }
+        // Downloads run beside the poll, so a slow list server cannot hold back the questions that are waiting for an answer.
+        if ticks % 600 == 1, refreshTask == nil { refreshTask = Task { await refreshDueLists(); refreshTask = nil } }
         if let d = await ask({ $0.pending(reply: $1) }), let q = try? JSONDecoder().decode([PendingQuestion].self, from: d) {
             if !q.isEmpty && q.map(\.id) != pending.map(\.id) { NSApplication.shared.dockTile.badgeLabel = "\(q.count)" }
             if q.isEmpty { NSApplication.shared.dockTile.badgeLabel = nil }
@@ -243,6 +244,7 @@ import SwiftUI
     }
     func removeList(_ id: UUID) { pushLists(lists.filter { $0.id != id }) }
     func setListEnabled(_ id: UUID, _ on: Bool) { pushLists(lists.map { var l = $0; if l.id == id { l.enabled = on }; return l }) }
+    private var refreshTask: Task<Void, Never>?
     func refreshDueLists() async { for list in lists where list.due { await refreshList(list.id) } }
     /// Fetches a list's source. A failed fetch keeps the entries it had and says what went wrong.
     func refreshList(_ id: UUID) async {
@@ -306,8 +308,16 @@ import SwiftUI
         guard parts.count == 2 else { return false }
         loadProfiles()
         switch parts[0] {
-        case "profile": return applyProfile(named: parts[1])
-        case "mode": guard let mode = FilterMode.allCases.first(where: { $0.rawValue.lowercased() == parts[1].lowercased() }) else { return false }; setMode(mode); return true
+        case "profile":
+            guard let profile = profiles.first(where: { $0.name.caseInsensitiveCompare(parts[1]) == .orderedSame }) else { message = "There is no network profile called \(parts[1])."; return true }
+            guard LinkConfirmation.approve("switch the network filter to the profile “\(profile.name)”", for: url) else { return true }
+            return applyProfile(named: profile.name)
+        case "mode":
+            guard let mode = FilterMode.allCases.first(where: { $0.rawValue.lowercased() == parts[1].lowercased() }) else { return false }
+            // The stored mode may not have been read yet when a link launches the app, so anything but Block all asks.
+            let weaker = mode != .blockAll
+            if weaker, !LinkConfirmation.approve(mode == .passive ? "stop asking about connections (allow all)" : "go back to asking about connections", for: url) { return true }
+            setMode(mode); return true
         default: return false
         }
     }

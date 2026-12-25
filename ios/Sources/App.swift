@@ -24,7 +24,7 @@ struct RootView: View {
     }
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("live-activity-enabled") private var liveActivityEnabled = false
     @StateObject private var liveActivity = ConnectionActivityController()
@@ -53,7 +53,15 @@ struct RootView: View {
         }.onChange(of: tunnel.statsSampleRevision) { _, _ in store.filtering.ingest(tunnel.stats?.dnsCounters) }.environment(\.openDNSTab, RouteAction({ tab = 2 })).environment(\.openAdblockTab, RouteAction({ tab = 3 })).environment(\.openProfilesTab, RouteAction({ tab = 1 })).vsAlert(isPresented: Binding(get: { !store.notice.isEmpty }, set: { if !$0 { store.notice = "" } }), tone: .info, icon: "bell.badge.fill", title: "VayuSetu", message: store.notice, then: { store.notice = "" })
         .sensoryFeedback(.selection, trigger: tab)
         .onChange(of: "\(store.vpnPill)-\(store.dnsPill)-\(store.adblockPill)-\(store.connectionName ?? "")") { _, _ in store.publishWidgetStatus(); liveActivity.observe(activitySnapshot, enabled: liveActivityEnabled, canStart: scenePhase == .active) }
-        .task { ProtectionActionInbox.handler = { action in Task { await store.perform(action) } } }
+        .task {
+            // A Shortcut or Control Center button can start the app cold. Until the tunnel state has loaded the app looks "everything off", so "turn off" would be skipped as no change.
+            ProtectionActionInbox.handler = { action in
+                Task {
+                    if TunnelController.available { for _ in 0..<100 { if tunnel.ready || Task.isCancelled { break }; try? await Task.sleep(for: .milliseconds(100)) } }
+                    await store.perform(action)
+                }
+            }
+        }
         .sheet(isPresented: $onboarding) { NavigationStack { VSOnboardingScreen(store: store) }.vsDialogHost().vsSheetChrome() }
         #if DEBUG
         // `--ui-screen <name>` opens one screen on its own, so every screen can be looked at without tapping through the app.

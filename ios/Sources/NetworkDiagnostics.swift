@@ -20,6 +20,9 @@ import Combine
     private var qualityWritable = true
     private let monitor = NWPathMonitor()
     private var pathSignature = ""
+    /// One instance for the whole app. Each screen used to make its own, and each started a path monitor and rewrote the same history file from its own copy,
+    /// so the last one to write won and the screens disagreed about the newest result.
+    static let shared = NetworkDiagnostics()
     init() {
         let url = LocalFiles.url("quality-history.json")
         if FileManager.default.fileExists(atPath: url.path) {

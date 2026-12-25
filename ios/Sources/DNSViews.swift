@@ -47,7 +47,7 @@ struct VSDNSScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) fileprivate var dynamicTypeSize
-    @StateObject private var overviewNetwork = NetworkDiagnostics()
+    @StateObject private var overviewNetwork = NetworkDiagnostics.shared
     var locked: Bool { store.testing || tunnel.running || tunnel.busy || systemDNS.busy || store.connectionOperation }
     var matchingResolvers: [DNSProfile] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -445,7 +445,7 @@ struct VSModeScreen: View {
 }
 
 struct VSDNSSecurityScreen: View {
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
     var body: some View {
@@ -459,7 +459,7 @@ struct VSDNSSecurityScreen: View {
 struct VSDNSDiagnosticsScreen: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     private var runtimeName: String {
         if tunnel.localDNSRunning { return "Local DNS tunnel" }
         if tunnel.running { return tunnel.protocolName == "IKEv2" ? "IKEv2 · DNS set by the VPN server" : (tunnel.stats?.dnsCounters != nil ? "WireGuard · VayuSetu DNS filter" : "WireGuard · resolver or profile DNS") }

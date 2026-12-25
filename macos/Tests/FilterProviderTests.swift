@@ -65,6 +65,15 @@ final class TestFlow: NEFilterFlow {
         failClosed.unavailableAction = .block; attended.setSettings(failClosed)
         _ = attended.decide(NEFilterFlow(), info)
         check(attended.pendingQuestions().count == 1 && (attended.currentUsage().unattendedBlocked ?? 0) == 0)
+        // Apple-signed shells and interpreters are not trusted for being Apple's, whatever version suffix or capitalisation their name carries
+        for tool in ["curl", "Python", "python3", "python3.12", "perl5.38", "ssh", "scp", "rsync", "zsh", "tclsh8.5", "nscurl"] { check(!AppleSignedTrust.isTrustedByDefault(appName: tool)) }
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "tool", identifier: "com.apple.python3"))
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "x", identifier: "com.apple.curl"))
+        check(AppleSignedTrust.isTrustedByDefault(appName: "Safari", identifier: "com.apple.Safari"))
+        for app in ["Safari", "mDNSResponder", "softwareupdated", "Mail"] { check(AppleSignedTrust.isTrustedByDefault(appName: app)) }
+        // When nobody is left to answer, the waiting connection gets the configured unattended action (here Block), and is listed with the reason
+        attended.releaseAll()
+        check(attended.pendingQuestions().isEmpty && attended.recent(after: 0).last?.verdict == .block && attended.recent(after: 0).last?.reason == "VayuSetu could not ask" && attended.currentUsage().unattendedBlocked == 1)
         let legacy = try JSONDecoder().decode(FilterSettings.self, from: Data("{\"askMode\":true}".utf8))
         check(legacy.unavailableAction == .allow)
         let legacyFlow = try JSONDecoder().decode(FlowRecord.self, from: Data("{\"id\":1,\"time\":0,\"app\":\"a\",\"appName\":\"A\",\"host\":\"h\",\"port\":\"1\",\"proto\":\"TCP\",\"outbound\":true,\"verdict\":\"allow\"}".utf8))

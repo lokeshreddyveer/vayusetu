@@ -124,7 +124,17 @@ import VayuSetuCore
     }
     /// The built-in provider exists on every install; its upstream resolver is stored like any other endpoint.
     private func seedVayuSetuDNS() throws {
-        guard storageWritable, !dnsProfiles.contains(where: { $0.id == VayuSetuDNS.id }) else { return }
+        guard storageWritable else { return }
+        if let index = dnsProfiles.firstIndex(where: { $0.id == VayuSetuDNS.id }) {
+            // Installs from before the IPv6 bootstrap addresses carry only the two IPv4 ones; bring those up to date and leave anything the owner changed.
+            // Done once, so a choice of exactly the two IPv4 addresses made later is kept.
+            if !UserDefaults.standard.bool(forKey: "vayusetu-dns-bootstrap-v6"), dnsProfiles[index].bootstrapAddresses == ["9.9.9.9", "149.112.112.112"] {
+                var items = dnsProfiles
+                items[index].bootstrapAddresses = VayuSetuDNS.bootstrapAddresses
+                if (try? saveDNS(items)) != nil { dnsProfiles = items; UserDefaults.standard.set(true, forKey: "vayusetu-dns-bootstrap-v6") }
+            } else { UserDefaults.standard.set(true, forKey: "vayusetu-dns-bootstrap-v6") }
+            return
+        }
         try Vault.put(Data(VayuSetuDNS.upstreamEndpoint.utf8), account: "dns-" + VayuSetuDNS.id.uuidString)
         let items = [DNSProfile(id: VayuSetuDNS.id, name: VayuSetuDNS.name, bootstrapAddresses: VayuSetuDNS.bootstrapAddresses)] + dnsProfiles
         try saveDNS(items); dnsProfiles = items
@@ -930,28 +940,23 @@ extension AppStore {
     }
     /// The addresses the system returns for a name, as an application would get them (getaddrinfo), giving up after ten seconds.
     nonisolated static func systemAddresses(_ host: String) async -> [String] {
-        await withTaskGroup(of: [String].self) { group in
-            group.addTask {
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .utility).async {
-                        var hints = addrinfo(); hints.ai_socktype = SOCK_STREAM
-                        var found: UnsafeMutablePointer<addrinfo>?
-                        guard getaddrinfo(host, "443", &hints, &found) == 0, let first = found else { continuation.resume(returning: []); return }
-                        var out: [String] = []; var cursor: UnsafeMutablePointer<addrinfo>? = first
-                        while let node = cursor {
-                            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                            if getnameinfo(node.pointee.ai_addr, node.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 { out.append(String(cString: buffer)) }
-                            cursor = node.pointee.ai_next
-                        }
-                        freeaddrinfo(first)
-                        continuation.resume(returning: Array(Set(out)))
-                    }
+        // Not a task group: a group waits for every child, and getaddrinfo cannot be cancelled, so the ten seconds would not have limited the wait.
+        await withCheckedContinuation { continuation in
+            let gate = AddressLookupGate(continuation)
+            DispatchQueue.global(qos: .utility).async {
+                var hints = addrinfo(); hints.ai_socktype = SOCK_STREAM
+                var found: UnsafeMutablePointer<addrinfo>?
+                guard getaddrinfo(host, "443", &hints, &found) == 0, let first = found else { gate.finish([]); return }
+                var out: [String] = []; var cursor: UnsafeMutablePointer<addrinfo>? = first
+                while let node = cursor {
+                    var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(node.pointee.ai_addr, node.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 { out.append(String(cString: buffer)) }
+                    cursor = node.pointee.ai_next
                 }
+                freeaddrinfo(first)
+                gate.finish(Array(Set(out)))
             }
-            group.addTask { try? await Task.sleep(for: .seconds(10)); return [] }
-            let first = await group.next() ?? []
-            group.cancelAll()
-            return first
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) { gate.finish([]) }
         }
     }
     /// VPN with an external encrypted resolver (no VayuSetu filter to ask): a normal name must resolve the way applications resolve names,
@@ -1247,5 +1252,17 @@ extension AppStore {
             notice = "Recovered saved metadata from this app's Keychain. No connection started. Original names may be unavailable."
             filtering.record("Owned Keychain configuration metadata recovered; no connection started")
         } catch { notice = "Saved configuration could not be recovered. Existing credentials were preserved." }
+    }
+}
+
+
+/// Resumes a lookup's continuation exactly once: with the answer, or with nothing when the ten seconds are up first.
+private final class AddressLookupGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<[String], Never>?
+    init(_ continuation: CheckedContinuation<[String], Never>) { self.continuation = continuation }
+    func finish(_ addresses: [String]) {
+        lock.lock(); let pending = continuation; continuation = nil; lock.unlock()
+        pending?.resume(returning: addresses)
     }
 }

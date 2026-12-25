@@ -602,6 +602,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
     }
     func fetchStates(_ domains: [String], lists: [WKContentRuleList]) async -> [String: String] {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()      // a test that contacts tracker hosts must not keep their cookies
         for list in lists { config.userContentController.add(list) }
         let view = WKWebView(frame: .zero, configuration: config)
         defer { view.stopLoading() }

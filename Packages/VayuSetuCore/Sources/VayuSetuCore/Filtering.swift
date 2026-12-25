@@ -93,8 +93,10 @@ public enum FilterParser {
         guard data.count <= byteLimit, let text = String(data: data, encoding: .utf8) else { throw FilteringIssue.tooLarge }
         var rules: [FilterRule] = []; var rejected = 0; var identities = Set<String>()
         for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("!") || line.hasPrefix("[") { continue }
+            // AdGuard's "||host^|" ends the host; it means the same as "||host^", and "@@||host^|" is the matching exception.
+            if line.hasSuffix("^|"), line.hasPrefix("||") || line.hasPrefix("@@||") { line.removeLast() }
             // Page-element rules (`site.com##.ad`, `#@#`, `#?#`, `#$#`, `#%#`) are not domain rules; reading them as one would block the whole site.
             if line.contains("##") || line.contains("#@#") || line.contains("#?#") || line.contains("#$#") || line.contains("#%#") { rejected += 1; continue }
             var domain = line; var scope: FilterScope = .domainAndSubdomains; var action: FilterAction = .block

@@ -17,6 +17,8 @@ pass=0; fail=0; nv=0
 # What this run observed, kept beside the other evidence so the project's status is derived from runs, not written by hand. The build is the one in scripts/version.json.
 EVIDENCE="$(cd "$(dirname "$0")/.." && pwd)/test-evidence/security-run.json"
 record_run() {
+    # A run that stopped before its first check (app closed, tunnel not off, no network) has no result, and must not overwrite the last real one with zeros.
+    [ $((pass+fail+nv)) -gt 0 ] || return 0
     mkdir -p "$(dirname "$EVIDENCE")"
     python3 - "$EVIDENCE" "$pass" "$fail" "$nv" "$WITH_VPN" "$(cd "$(dirname "$0")/.." && pwd)/scripts/version.json" <<'EOF'
 import json, sys
@@ -38,7 +40,7 @@ nc_state() { scutil --nc list | grep "app.vayusetu.macos" | head -1 | sed -n 's/
 iface()    { route -n get default 2>/dev/null | awk '/interface:/{print $2}'; }
 resolver0(){ scutil --dns | awk '/nameserver\[0\]/{print $3; exit}'; }
 selection(){ plutil -extract protection-selection raw -o - "$PREFS" 2>/dev/null | base64 -d 2>/dev/null; }
-link()     { open "vayusetu://protection/$1/$2"; }
+link()     { open "vayusetu://protection/$1/$2?token=$(cat "$HOME/Library/Application Support/VayuSetuVPN/link-token" 2>/dev/null)"; }
 waiting_for_approval() { systemextensionsctl list 2>/dev/null | grep -ci "waiting for user"; }
 wait_nc()  { local want="$1" limit="${2:-60}" t=0; while [ $t -lt "$limit" ]; do [ "$(nc_state)" = "$want" ] && return 0; [ "$(waiting_for_approval)" != "0" ] && return 2; sleep 2; t=$((t+2)); done; return 1; }
 v4()  { curl -4 -s --max-time 8 https://api64.ipify.org 2>/dev/null; }

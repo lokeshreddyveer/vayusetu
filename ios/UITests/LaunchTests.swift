@@ -1,4 +1,13 @@
 import XCTest
+
+/// These tests change what is saved on the device they run on (the DNS configuration, event retention, a real VPN connection, downloaded lists).
+/// `--ui-testing` does not give the app a separate store, so they only run when the device is a test device and says so.
+func requireDeviceDataOptIn() throws {
+    guard ProcessInfo.processInfo.environment["VAYU_UI_MAY_CHANGE_DEVICE_DATA"] == "1" else {
+        throw XCTSkip("Changes saved device data; set VAYU_UI_MAY_CHANGE_DEVICE_DATA=1 only on a device whose data may be changed.")
+    }
+}
+
 final class LaunchTests: XCTestCase {
     func testTabNavigationAndCancellationAudit() {
         continueAfterFailure = false
@@ -254,7 +263,8 @@ final class LaunchTests: XCTestCase {
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Native-Permissions"; shot.lifetime = .keepAlways; add(shot)
     }
 
-    func testBasicSafariProtectionSetup() {
+    func testBasicSafariProtectionSetup() throws {
+        try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
         app.launchArguments = ["--ui-testing", "--ui-tab", "3"]; app.launch()
@@ -696,7 +706,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["DNSChangeResolver"].waitForExistence(timeout: 5))
     }
 
-    func testDNSModeConfigurationRoundTrip() {
+    func testDNSModeConfigurationRoundTrip() throws {
+        try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
         app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
@@ -734,7 +745,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.buttons["DNSModeApply"].isEnabled)
     }
 
-    func testDNSModeVPNConnectionRoundTrip() {
+    func testDNSModeVPNConnectionRoundTrip() throws {
+        try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
         app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
@@ -771,7 +783,8 @@ final class LaunchTests: XCTestCase {
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "DNS-Canonical-Tab"; shot.lifetime = .keepAlways; add(shot)
     }
 
-    func testDNSProtectionNativeSetupFlow() {
+    func testDNSProtectionNativeSetupFlow() throws {
+        try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
         app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
@@ -808,7 +821,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["DNSActivationHandoff"].exists)
     }
 
-    func testDNSSuspensionRestoresAfterHomeDisconnect() {
+    func testDNSSuspensionRestoresAfterHomeDisconnect() throws {
+        try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
         app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
@@ -948,7 +962,8 @@ final class BehaviourTests: XCTestCase {
     // MARK: State that must stick
 
     /// The event retention choice changes immediately and is still there after the app is closed and opened again.
-    func testEventRetentionChoiceIsKeptAcrossRelaunch() {
+    func testEventRetentionChoiceIsKeptAcrossRelaunch() throws {
+        try requireDeviceDataOptIn()
         continueAfterFailure = false
         var app = launch(tab: 4)
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))

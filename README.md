@@ -346,6 +346,8 @@ open "vayusetu://network/profile/Work"       # apply a saved network-filter prof
 open "vayusetu://network/mode/passive"       # normal, passive or blockall
 ```
 
+A link comes from outside the app, so VayuSetu asks before it turns protection off, applies a network profile or weakens the filter mode. Your own scripts can skip that question by adding `?token=<value>` to the link, where the value is the one-line file `~/Library/Application Support/VayuSetuVPN/link-token` (created by the app, readable only by you). A web page or an email cannot read it.
+
 On the iPhone, **Shortcuts** and **Siri** can turn DNS-only, VPN and ad blocking on and off.
 
 Every change to VPN, DNS or Adblock is written to the connection log with who asked for it (the Home switches, the menu bar, a link, a Shortcut, a Wi-Fi rule or the power button), what it changed, and how it ended. Asking for something that is already so changes nothing.

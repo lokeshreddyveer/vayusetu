@@ -98,7 +98,9 @@ def ensure_app():
 
 def link(path):
     ensure_app()
-    subprocess.run(["open", "vayusetu://protection/" + path])
+    try: token = open(os.path.expanduser("~/Library/Application Support/VayuSetuVPN/link-token")).read().strip()
+    except OSError: token = ""      # without it the app asks before turning anything off
+    subprocess.run(["open", "vayusetu://protection/" + path + "?token=" + token])
 
 
 def wait(limit, test, step=0.25):

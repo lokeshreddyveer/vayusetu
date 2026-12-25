@@ -4,10 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-identity="${VAYU_SIGN_IDENTITY:-19A381A318E0D484CF1494860C88985F711253B8}"
+export VAYU_DEVELOPMENT_TEAM="${VAYU_DEVELOPMENT_TEAM:-X4MH29QNRS}"
+# The Developer ID certificate of this team that is in this Mac's keychain; VAYU_SIGN_IDENTITY (a hash) overrides it. A certificate hash is different on every Mac.
+identity="${VAYU_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -v team="($VAYU_DEVELOPMENT_TEAM)" '/Developer ID Application/ && index($0, team) { print $2; exit }' || true)}"
+[[ -n "$identity" ]] || { echo "No Developer ID Application identity for team $VAYU_DEVELOPMENT_TEAM in the keychain." >&2; exit 1; }
 version=$(python3 -c 'import plistlib; print(plistlib.load(open("dist/VayuSetuVPN.app/Contents/Info.plist","rb"))["CFBundleShortVersionString"])')
 build=$(python3 -c 'import plistlib; print(plistlib.load(open("dist/VayuSetuVPN.app/Contents/Info.plist","rb"))["CFBundleVersion"])')
-export VAYU_DEVELOPMENT_TEAM="${VAYU_DEVELOPMENT_TEAM:-X4MH29QNRS}"
 # Regenerates build/auto-sign/*.plist (Info.plist values: Keychain groups, app group, Mach service name) and *.entitlements from the fresh build.
 python3 scripts/release/configure-auto-sign.py
 root=build/devid; app="$root/VayuSetu.app"

@@ -26,4 +26,10 @@ sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 export CGO_CFLAGS="-target arm64-apple-ios18.0 -isysroot $sdk"
 export CGO_LDFLAGS="$CGO_CFLAGS"
 "$GOROOT/bin/go" list -deps ./... > ../../../../build/security-reports/ios-package-inventory.txt
+# -json always exits 0 whatever it finds, so it is only the report; the plain run is the gate (exit 3 means a reachable vulnerability).
 "$GOBIN/govulncheck" -json ./... > ../../../../build/security-reports/go-vulnerabilities.json
+set +e
+"$GOBIN/govulncheck" ./... > ../../../../build/security-reports/go-vulnerabilities.txt 2>&1
+gate_status=$?
+set -e
+if [ "$gate_status" -ne 0 ]; then echo "govulncheck exit $gate_status: see build/security-reports/go-vulnerabilities.txt" >&2; exit "$gate_status"; fi

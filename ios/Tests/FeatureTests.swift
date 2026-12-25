@@ -27,6 +27,11 @@ import Foundation
         rejects("modified ciphertext") { _ = try BackupCrypto.decrypt(corrupt, password: password) }
         object["rounds"] = 4_000_000_000
         rejects("unbounded KDF") { _ = try BackupCrypto.decrypt(JSONSerialization.data(withJSONObject: object), password: password) }
+        // A name the app accepts (80 characters, here 3 bytes each) must also survive a backup
+        let telugu = String(repeating: "తె", count: 40)
+        let unicodeBackup = ConfigurationBackup(version: 1, created: Date(), vpn: [], dns: [.init(name: telugu, endpoint: "https://dns.example.com/dns-query")])
+        check((try? BackupCrypto.decrypt(try BackupCrypto.encrypt(unicodeBackup, password: password), password: password))?.dns.first?.name == telugu, "non-ASCII name round trip")
+        rejects("name over 80 characters") { _ = try BackupCrypto.encrypt(ConfigurationBackup(version: 1, created: Date(), vpn: [], dns: [.init(name: String(repeating: "a", count: 81), endpoint: "https://dns.example.com/dns-query")]), password: password) }
         rejects("short password") { _ = try BackupCrypto.encrypt(backup, password: "short") }
         rejects("unsupported archive version") { try ConfigurationBackup(version: 3, created: Date(), vpn: [], dns: []).validate() }
         rejects("invalid endpoint") { try ConfigurationBackup(version: 1, created: Date(), vpn: [], dns: [.init(name: "Test", endpoint: "http://dns.example.com/dns-query")]).validate() }

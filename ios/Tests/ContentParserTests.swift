@@ -46,6 +46,21 @@ import Foundation
         check(parse("/a/\n").count == 0 && parse("*^\n").count == 0)
         // Every generated rule is valid JSON with a trigger and an action
         for json in hides.hides + scoped.hides + net.blocks + allow.allows { let o = object(json); check(o["trigger"] != nil && o["action"] != nil) }
+        // Plain-domain lists and hosts files are domain rules only: no unanchored URL match, no hide rule from a comment banner
+        let plain = parse("example.com\n1q.com\n0.0.0.0 ads.example.net\n127.0.0.1 tracker.example.org\n##########\n### Version Information #\n#\n")
+        check(plain.count == 0 && plain.hides.isEmpty && plain.blocks.isEmpty)
+        // File names stay URL rules, and hosts lines for other loopback addresses are skipped
+        check(parse("adsbygoogle.js\nbanner.gif\n").blocks.count == 2)
+        check(parse("127.0.1.1 ads.example.com\n").blocks.isEmpty)
+        // An id selector still hides, and a real path pattern is still a URL rule
+        check(parse("###sponsor-box\n").hides.count == 1 && parse("/ads/frame.\n").blocks.count == 1)
+        // AdGuard's "||host^|" is the same whole-domain rule as "||host^", so it is the domain parser's, not a URL rule
+        check(parse("||a.example.com^|\n").count == 0 && parse("@@||a.example.com^|\n").count == 0)
+        // Substring patterns that merely look like names stay URL rules; "#" comments never become rules; "^|" after a path keeps its end anchor
+        check(parse("-ad-banner.\n").blocks.count == 1 && parse(".adserver.\n").blocks.count == 1)
+        check(parse("#comment\n#=====\n").count == 0)
+        let anchored = parse("||example.com/ads^|\n")
+        check(anchored.blocks.count == 1 && (object(anchored.blocks[0])["trigger"] as! [String: Any])["url-filter"] as? String == "^https?://([^/]+\\.)?example\\.com/ads[/:?&=]$")
         // Limit
         let many = (0..<50).map { "||site\($0).example.com/ads/*$script" }.joined(separator: "\n")
         check(ABPContentParser.parse(Data(many.utf8), limit: 10).blocks.count == 10)
