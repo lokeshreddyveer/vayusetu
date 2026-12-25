@@ -1,9 +1,16 @@
 Copyright (c) 2026 Lokesh Reddy Veerabhadra. All rights reserved.
 
-The VayuSetu application, its source code, and the other files in this
-repository are proprietary. The source is published for reading and review only. No license is granted to copy, modify, redistribute,
-sublicense, reverse engineer or otherwise reuse them, except that you may
+VayuSetu, its original source code, documentation, icons, screenshots and the other original files in this
+repository are proprietary. The source is published for reading and review only. No licence is granted to
+copy, modify, redistribute, sublicense, reverse engineer or otherwise reuse them, except that you may
 download and run the released application for your own personal use.
 
-Third-party components included in the application remain under their own
-licenses; see the notices shown inside the application.
+Third-party material is not covered by the paragraph above and stays under its own licence:
+
+  - ios/Vendor/wireguard-apple and the wireguard-go and golang.org/x modules it builds against (MIT and BSD 3-Clause).
+    Files there that VayuSetu added carry their own header; see ios/Vendor/PATCHES.md.
+  - Packages/VayuSetuCore/Sources/VayuSetuCore/PublicSuffixData.swift (Mozilla Public License 2.0).
+  - Geo data in macos/Resources/Geo (DB-IP Lite, CC BY 4.0; Natural Earth, public domain).
+
+The licences, copyright notices and attributions for these are listed in THIRD_PARTY_NOTICES.md, and are shown inside the
+application under Settings, About, Acknowledgements.

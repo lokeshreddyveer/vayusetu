@@ -3,11 +3,182 @@ import Security
 import CryptoKit
 import os
 
+/// UI-test isolation. In a Debug build started with `--ui-testing` and a context id in the environment, every store this app writes
+/// (Keychain items, files, preferences, the App Group container, and the system VPN entries) uses its own names, so a test run cannot read,
+/// change or delete the data of the installed app. A Release build has none of this: `id` is a constant nil and no test string is compiled in.
+/// Which names stay untouched is checked by ios/scripts/check-storage-isolation.sh and by StoreFingerprint before and after a run.
+enum StorageContext {
+    #if DEBUG
+    private static let lock = NSLock()
+    private static var chosen: String??
+    private static func valid(_ text: String?) -> String? {
+        guard let text, (8...40).contains(text.count), text.allSatisfy({ $0.isLetter && $0.isLowercase || $0.isNumber || $0 == "-" }) else { return nil }
+        return text
+    }
+    /// The context of this process: from the launch environment in the app, or handed to an extension by the app (see `activate`).
+    static var id: String? {
+        lock.lock(); defer { lock.unlock() }
+        if let chosen { return chosen }
+        let environment = ProcessInfo.processInfo.environment["VAYU_UI_TEST_CONTEXT"]
+        let found = ProcessInfo.processInfo.arguments.contains("--ui-testing") ? valid(environment) : nil
+        chosen = .some(found)
+        return found
+    }
+    /// An extension has no launch arguments; the app puts the id in the tunnel's configuration and the extension adopts it at start.
+    static func activate(_ id: String?) { lock.lock(); chosen = .some(valid(id)); lock.unlock() }
+    #else
+    static var id: String? { nil }
+    static func activate(_ id: String?) {}
+    #endif
+    static var isActive: Bool { id != nil }
+    /// The key the app stores in a tunnel's provider configuration, so extensions and later launches can tell a test run's entries from real ones.
+    /// Every build knows the key, so a release build never mistakes a test run's entry for its own.
+    static let providerKey = "storageContext"
+    #if DEBUG
+    /// Keychain service names, file-name bases and similar: unchanged outside a test run.
+    static func name(_ base: String) -> String { id.map { base + ".uitest." + $0 } ?? base }
+    static func directory(_ base: String) -> String { id.map { base + "-UITest-" + $0 } ?? base }
+    /// Preferences: the standard domain outside a test run, a private suite inside one.
+    static var defaults: UserDefaults {
+        guard let id, let suite = UserDefaults(suiteName: "app.vayusetu.uitest." + id) else { return .standard }
+        return suite
+    }
+    /// A folder inside a shared container for this run, or the container itself outside a test run.
+    static func container(_ root: URL) -> URL {
+        guard let id else { return root }
+        let folder = root.appendingPathComponent("uitest-" + id, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+    /// Whether a saved VPN entry belongs to the current mode: a test run sees only its own entries, a normal run never sees a test run's.
+    static func owns(_ providerConfiguration: [String: Any]?) -> Bool { (providerConfiguration?[providerKey] as? String) == id }
+    /// Adds this run's id to a tunnel's provider configuration.
+    static func tagged(_ configuration: [String: Any]) -> [String: Any] {
+        guard let id else { return configuration }
+        var out = configuration; out[providerKey] = id; return out
+    }
+    static func adopt(from providerConfiguration: [String: Any]?) { activate(providerConfiguration?[providerKey] as? String) }
+    #else
+    static func name(_ base: String) -> String { base }
+    static func directory(_ base: String) -> String { base }
+    static var defaults: UserDefaults { .standard }
+    static func container(_ root: URL) -> URL { root }
+    static func owns(_ providerConfiguration: [String: Any]?) -> Bool { providerConfiguration?[providerKey] == nil }
+    static func tagged(_ configuration: [String: Any]) -> [String: Any] { configuration }
+    static func adopt(from providerConfiguration: [String: Any]?) {}
+    #endif
+}
+
+#if DEBUG
+/// A digest of everything the installed app owns, ignoring every UI-test context. It is taken before and after a UI-test run
+/// (launch the app with `--store-fingerprint`, see scripts/store-fingerprint-compare.py); the two must be equal. It reads Keychain
+/// attributes only (never a secret value), file contents, preference values and the saved VPN entries' public fields.
+enum StoreFingerprint {
+    struct Report: Codable { var lines: [String]; var digest: String }
+    private static func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    private static func isTestName(_ text: String) -> Bool { text.contains(".uitest.") || text.contains("-UITest-") || text.hasPrefix("uitest-") }
+
+    static func keychain(servicePrefix: String) -> [String] {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecMatchLimit as String: kSecMatchLimitAll, kSecReturnAttributes as String: true]
+        var found: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let items = found as? [[String: Any]] else { return [] }
+        return items.compactMap { item in
+            guard let service = item[kSecAttrService as String] as? String, service.hasPrefix(servicePrefix), !isTestName(service) else { return nil }
+            let account = (item[kSecAttrAccount as String] as? String) ?? ""
+            let changed = (item[kSecAttrModificationDate as String] as? Date)?.timeIntervalSince1970 ?? 0
+            return "keychain|\(service)|\(account)|\(changed)"
+        }.sorted()
+    }
+    static func files(under root: URL) -> [String] {
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else { return [] }
+        var out: [String] = []
+        for case let url as URL in walker {
+            let relative = String(url.path.dropFirst(root.path.count))
+            if isTestName(url.lastPathComponent) || isTestName(relative) { if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { walker.skipDescendants() }; continue }
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true, let data = try? Data(contentsOf: url) else { continue }
+            out.append("file|\(root.lastPathComponent)\(relative)|\(data.count)|\(sha(data))")
+        }
+        return out.sorted()
+    }
+    static func defaults(domain: String) -> [String] {
+        guard let all = UserDefaults.standard.persistentDomain(forName: domain) else { return [] }
+        return all.keys.sorted().map { key in
+            let data = (try? PropertyListSerialization.data(fromPropertyList: [all[key] as Any], format: .binary, options: 0)) ?? Data()
+            return "default|\(key)|\(sha(data))"
+        }
+    }
+    static func report(keychainPrefix: String, roots: [URL], defaultsDomain: String, extra: [String]) -> Report {
+        let lines = (keychain(servicePrefix: keychainPrefix) + roots.flatMap(files(under:)) + defaults(domain: defaultsDomain) + extra).sorted()
+        return Report(lines: lines, digest: sha(Data(lines.joined(separator: "\n").utf8)))
+    }
+}
+#endif
+
+#if DEBUG
+/// Removes what UI-test runs left behind: Keychain items, preference suites, folders. With an id only that run's data goes; without one,
+/// every test run's data goes. Names that do not carry the test marker are never matched.
+enum TestDataCleanup {
+    /// Only this app's own names are ever considered: a Keychain service starting with the app's prefix, a folder this app names with
+    /// `StorageContext.directory/name`, or a folder inside the App Group container. Other apps' items that happen to contain the marker stay.
+    static let servicePrefix = "app.vayusetu"
+    static let folderBases = ["VayuSetu", "resolver-bootstrap"]
+    static func matches(_ text: String, id: String?) -> Bool {
+        guard let id else { return text.contains(".uitest.") || text.contains("-UITest-") || text.hasPrefix("uitest-") }
+        return text.hasSuffix(".uitest." + id) || text.contains(".uitest." + id + ".") || text.hasSuffix("-UITest-" + id) || text == "uitest-" + id
+    }
+    static func ownsFolder(_ name: String) -> Bool { folderBases.contains { name.hasPrefix($0) } }
+    /// `supportRoots`: folders like Application Support and Caches; `containerRoots`: the App Group container. The defaults are the app's own.
+    static func run(id: String?, servicePrefix: String = TestDataCleanup.servicePrefix, supportRoots: [URL]? = nil, containerRoots: [URL]? = nil, preferenceFolders: [URL]? = nil) -> Int {
+        var removed = 0
+        // On a Mac an item lives either in the login keychain or in the data-protection one, so both are searched.
+        for dataProtection in [false, true] {
+            #if !os(macOS)
+            if dataProtection { continue }
+            #endif
+            var scope: [String: Any] = [kSecClass as String: kSecClassGenericPassword]
+            #if os(macOS)
+            if dataProtection { scope[kSecUseDataProtectionKeychain as String] = true }
+            #endif
+            var query = scope; query[kSecMatchLimit as String] = kSecMatchLimitAll; query[kSecReturnAttributes as String] = true
+            var found: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let items = found as? [[String: Any]] else { continue }
+            for item in items {
+                guard let service = item[kSecAttrService as String] as? String, service.hasPrefix(servicePrefix), matches(service, id: id) else { continue }
+                var delete = scope; delete[kSecAttrService as String] = service
+                if let account = item[kSecAttrAccount as String] as? String { delete[kSecAttrAccount as String] = account }
+                if SecItemDelete(delete as CFDictionary) == errSecSuccess { removed += 1 }
+            }
+        }
+        let fm = FileManager.default
+        let support = supportRoots ?? (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask) + fm.urls(for: .cachesDirectory, in: .userDomainMask))
+        var containers = containerRoots ?? []
+        if containerRoots == nil, let group = Bundle.main.object(forInfoDictionaryKey: "VayuAppGroup") as? String, let container = fm.containerURL(forSecurityApplicationGroupIdentifier: group) { containers.append(container) }
+        for (roots, inContainer) in [(support, false), (containers, true)] {
+            for root in roots {
+                for url in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] where matches(url.lastPathComponent, id: id) && (inContainer || ownsFolder(url.lastPathComponent)) {
+                    if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+                }
+            }
+        }
+        // Preference suites: their plists live in the app's Library/Preferences.
+        for folder in preferenceFolders ?? fm.urls(for: .libraryDirectory, in: .userDomainMask).map({ $0.appendingPathComponent("Preferences", isDirectory: true) }) {
+            for url in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where url.lastPathComponent.hasPrefix("app.vayusetu.uitest.") {
+                let name = url.deletingPathExtension().lastPathComponent
+                guard id == nil || name == "app.vayusetu.uitest." + id! else { continue }
+                UserDefaults(suiteName: name)?.removePersistentDomain(forName: name)
+                if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+            }
+        }
+        return removed
+    }
+}
+#endif
+
 enum Vault {
     #if os(macOS)
-    static let service = Bundle.main.bundleIdentifier ?? "app.vayusetu.macos"
+    static var service: String { StorageContext.name(Bundle.main.bundleIdentifier ?? "app.vayusetu.macos") }
     #else
-    static let service = "app.vayusetu.ios"
+    static var service: String { StorageContext.name("app.vayusetu.ios") }
     #endif
     static var group: String? { Bundle.main.object(forInfoDictionaryKey: "VayuKeychainGroup") as? String }
     static func query(_ account: String) -> [String: Any] {
@@ -102,7 +273,7 @@ struct TunnelSecret: Codable {
     var filtering: Bool? = nil
     /// DNS rebinding protection in the tunnel's DNS filter. nil = on.
     /// The app fills this from its setting each time it builds a secret; a secret that does not carry it (older ones) decodes as nil.
-    var rebindingProtection: Bool? = UserDefaults.standard.object(forKey: "rebinding-protection") as? Bool
+    var rebindingProtection: Bool? = StorageContext.defaults.object(forKey: "rebinding-protection") as? Bool
     /// WireGuard + VayuSetu DNS: send the filter's upstream queries outside the VPN instead of through it.
     /// Default (nil/false) keeps them inside the tunnel. Use only if DNS fails to resolve inside the VPN.
     var dnsUpstreamDirect: Bool? = nil
@@ -177,6 +348,8 @@ struct ResolverWire: Codable, Equatable {
     var windowStart: Int64 = 0
 }
 struct DNSOnlyCounters: Codable, Equatable { var queries: UInt64 = 0, answered: UInt64 = 0, failed: UInt64 = 0, dropped: UInt64 = 0, blocked: UInt64 = 0, threats: UInt64 = 0, rules: UInt64 = 0, rebinding: UInt64 = 0, upstream: ResolverWire? = nil
+    /// Identity of the rule snapshot the tunnel holds (see DNSRuleSnapshot.identity). Nil from a tunnel that predates it.
+    var rulesDigest: String? = nil
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -186,8 +359,24 @@ struct DNSOnlyCounters: Codable, Equatable { var queries: UInt64 = 0, answered: 
         rules = try c.decodeIfPresent(UInt64.self, forKey: .rules) ?? 0
         rebinding = try c.decodeIfPresent(UInt64.self, forKey: .rebinding) ?? 0
         upstream = try c.decodeIfPresent(ResolverWire.self, forKey: .upstream)
+        rulesDigest = try c.decodeIfPresent(String.self, forKey: .rulesDigest)
     }
-    private enum Keys: String, CodingKey { case queries, answered, failed, dropped, blocked, threats, rules, rebinding, upstream }
+    private enum Keys: String, CodingKey { case queries, answered, failed, dropped, blocked, threats, rules, rebinding, upstream, rulesDigest }
+    /// What the tunnel's report says about the rules the app handed it. `sentAny` is false until the app has sent anything this connection.
+    enum RulesDelivery: Equatable { case held, missing, different, identityUnknown }
+    func rulesDelivery(count sent: Int, identity: String, sentAny: Bool) -> RulesDelivery {
+        if sent == 0 {
+            if !sentAny { return rules > 0 ? .held : .missing }          // nothing sent yet: any rules the tunnel loaded itself will do
+            return rules == 0 ? .held : .different                       // an empty set was sent: the tunnel must hold none (it may still hold the old ones)
+        }
+        if rules == 0 { return .missing }
+        if Int(rules) != sent { return .different }
+        guard let digest = rulesDigest else { return .identityUnknown }  // an older tunnel: the count agrees but it cannot say which rules
+        return digest == identity ? .held : .different
+    }
+    func holdsSentRules(count sent: Int, identity: String, sentAny: Bool = true) -> Bool {
+        switch rulesDelivery(count: sent, identity: identity, sentAny: sentAny) { case .held, .identityUnknown: return true; case .missing, .different: return false }
+    }
 }
 
 /// One lookup the local DNS tunnel handled. Kept in the tunnel's memory only, and only while the user has switched the lookup list on.
@@ -209,16 +398,51 @@ struct DNSQueryEntry: Codable, Identifiable, Hashable {
 
 /// Compiled DNS filter rules shared by the app (writer) and the tunnel (reader). Domains are stored as
 /// 64-bit FNV-1a hashes so ~150k rules need about 2 MB, well inside the extension's memory budget.
-/// Precedence in the DNS path: any allow match beats any block match.
+/// Precedence (DomainPrecedence in the core package, mirrored by the tunnel's Go `decide`): the user's own rules beat list rules, the rule
+/// with the most labels wins within a tier, and rules that are equally specific resolve to allow. No match leaves the name alone.
 struct DNSRuleSnapshot: Equatable {
     var blockSuffix = Set<UInt64>(), blockExact = Set<UInt64>(), allowSuffix = Set<UInt64>(), allowExact = Set<UInt64>()
+    /// The same four sets for rules the user wrote themselves; they are consulted before the list sets.
+    var userBlockSuffix = Set<UInt64>(), userBlockExact = Set<UInt64>(), userAllowSuffix = Set<UInt64>(), userAllowExact = Set<UInt64>()
     /// Blocked names that belong to security lists; only used to tell a blocked threat from a blocked ad.
     var threatSuffix = Set<UInt64>(), threatExact = Set<UInt64>()
     enum Decision: Equatable { case allow, block, noMatch }
     static let magic = Data("VSDR1\0\0\0".utf8)
     static let magicV2 = Data("VSDR2\0\0\0".utf8)
+    static let magicV3 = Data("VSDR3\0\0\0".utf8)
     static let maximumRules = 700_000
-    var count: Int { blockSuffix.count + blockExact.count + allowSuffix.count + allowExact.count }
+    var count: Int { blockSuffix.count + blockExact.count + allowSuffix.count + allowExact.count + userBlockSuffix.count + userBlockExact.count + userAllowSuffix.count + userAllowExact.count }
+
+    /// Everything the file stores. The readers cap this total, so it includes the security-list tags that `count` leaves out.
+    var storedCount: Int { count + threatSuffix.count + threatExact.count }
+    /// One rule as the snapshot needs it, so the tunnel's files do not depend on the filtering package.
+    struct Entry { var domain: String; var user: Bool; var block: Bool; var exact: Bool; var source: String }
+    /// Compiles rules into the snapshot. `securityLists` are the list sources whose blocks count as threats.
+    static func build(from entries: [Entry], securityLists: Set<String>) -> DNSRuleSnapshot {
+        var snapshot = DNSRuleSnapshot()
+        for rule in entries {
+            let value = hash(rule.domain)
+            if rule.user {
+                switch (rule.block, rule.exact) {
+                case (true, false): snapshot.userBlockSuffix.insert(value)
+                case (true, true): snapshot.userBlockExact.insert(value)
+                case (false, false): snapshot.userAllowSuffix.insert(value)
+                case (false, true): snapshot.userAllowExact.insert(value)
+                }
+                continue
+            }
+            if rule.block, securityLists.contains(rule.source) {
+                if rule.exact { snapshot.threatExact.insert(value) } else { snapshot.threatSuffix.insert(value) }
+            }
+            switch (rule.block, rule.exact) {
+            case (true, false): snapshot.blockSuffix.insert(value)
+            case (true, true): snapshot.blockExact.insert(value)
+            case (false, false): snapshot.allowSuffix.insert(value)
+            case (false, true): snapshot.allowExact.insert(value)
+            }
+        }
+        return snapshot
+    }
 
     static func hash(_ text: String) -> UInt64 {
         var value: UInt64 = 0xcbf29ce484222325
@@ -228,18 +452,24 @@ struct DNSRuleSnapshot: Equatable {
     /// `name` must already be lowercase without a trailing dot.
     func decide(_ name: String) -> Decision {
         guard count > 0, !name.isEmpty else { return .noMatch }
-        let exact = Self.hash(name)
-        if allowExact.contains(exact) { return .allow }
+        let user = Self.verdict(name, blockSuffix: userBlockSuffix, blockExact: userBlockExact, allowSuffix: userAllowSuffix, allowExact: userAllowExact)
+        if user != .noMatch { return user }
+        return Self.verdict(name, blockSuffix: blockSuffix, blockExact: blockExact, allowSuffix: allowSuffix, allowExact: allowExact)
+    }
+    /// One tier: walk from the full name towards the registrable end. The first label count with any match is the most specific one;
+    /// an allow there wins a tie. An exact rule is as specific as a subdomain rule for the same name.
+    private static func verdict(_ name: String, blockSuffix: Set<UInt64>, blockExact: Set<UInt64>, allowSuffix: Set<UInt64>, allowExact: Set<UInt64>) -> Decision {
+        if blockSuffix.isEmpty && blockExact.isEmpty && allowSuffix.isEmpty && allowExact.isEmpty { return .noMatch }
         let labels = name.split(separator: ".")
-        var blocked = blockExact.contains(exact)
         var index = 0
         while index < labels.count {
-            let suffix = Self.hash(labels[index...].joined(separator: "."))
-            if allowSuffix.contains(suffix) { return .allow }
-            if blockSuffix.contains(suffix) { blocked = true }
+            let h = hash(labels[index...].joined(separator: "."))
+            let first = index == 0
+            if allowSuffix.contains(h) || (first && allowExact.contains(h)) { return .allow }
+            if blockSuffix.contains(h) || (first && blockExact.contains(h)) { return .block }
             index += 1
         }
-        return blocked ? .block : .noMatch
+        return .noMatch
     }
     /// `name` must already be lowercase without a trailing dot.
     func isThreat(_ name: String) -> Bool {
@@ -249,10 +479,19 @@ struct DNSRuleSnapshot: Equatable {
         for index in labels.indices where threatSuffix.contains(Self.hash(labels[index...].joined(separator: "."))) { return true }
         return false
     }
+    /// What the tunnel reports back as `rulesDigest`: the first 8 bytes of the SHA-256 of the encoded snapshot, in hex. Two snapshots with the
+    /// same number of rules still differ here, so the app can tell that the tunnel holds the rules it sent and not older ones.
+    var identity: String { Self.identity(ofEncoded: encoded()) }
+    static func identity(ofEncoded data: Data) -> String { SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined() }
     func encoded() -> Data {
+        let hasUser = count != blockSuffix.count + blockExact.count + allowSuffix.count + allowExact.count
         let v2 = !threatSuffix.isEmpty || !threatExact.isEmpty
-        let all = v2 ? [blockSuffix, blockExact, allowSuffix, allowExact, threatSuffix, threatExact] : [blockSuffix, blockExact, allowSuffix, allowExact]
-        var data = v2 ? Self.magicV2 : Self.magic
+        let base = [blockSuffix, blockExact, allowSuffix, allowExact]
+        let all: [Set<UInt64>]
+        var data: Data
+        if hasUser { all = base + [threatSuffix, threatExact, userBlockSuffix, userBlockExact, userAllowSuffix, userAllowExact]; data = Self.magicV3 }
+        else if v2 { all = base + [threatSuffix, threatExact]; data = Self.magicV2 }
+        else { all = base; data = Self.magic }
         func append32(_ value: Int) { var v = UInt32(value).littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }
         for set in all { append32(set.count) }
         for set in all {
@@ -261,9 +500,10 @@ struct DNSRuleSnapshot: Equatable {
         return data
     }
     static func decode(_ data: Data) throws -> DNSRuleSnapshot {
+        let v3 = data.prefix(magicV3.count) == magicV3
         let v2 = data.prefix(magicV2.count) == magicV2
-        guard v2 || data.prefix(magic.count) == magic else { throw AppIssue(message: "DNS rule snapshot has an unknown format.") }
-        let setCount = v2 ? 6 : 4
+        guard v3 || v2 || data.prefix(magic.count) == magic else { throw AppIssue(message: "DNS rule snapshot has an unknown format.") }
+        let setCount = v3 ? 10 : v2 ? 6 : 4
         let headerSize = magic.count + setCount * 4
         guard data.count >= headerSize else { throw AppIssue(message: "DNS rule snapshot has an unknown format.") }
         let bytes = [UInt8](data)
@@ -282,8 +522,8 @@ struct DNSRuleSnapshot: Equatable {
             }
             sets.append(set)
         }
-        while sets.count < 6 { sets.append([]) }
-        return DNSRuleSnapshot(blockSuffix: sets[0], blockExact: sets[1], allowSuffix: sets[2], allowExact: sets[3], threatSuffix: sets[4], threatExact: sets[5])
+        while sets.count < 10 { sets.append([]) }
+        return DNSRuleSnapshot(blockSuffix: sets[0], blockExact: sets[1], allowSuffix: sets[2], allowExact: sets[3], userBlockSuffix: sets[6], userBlockExact: sets[7], userAllowSuffix: sets[8], userAllowExact: sets[9], threatSuffix: sets[4], threatExact: sets[5])
     }
 }
 /// The app writes the compiled snapshot into the App Group container; the tunnel reads it. An absent or invalid
@@ -292,12 +532,12 @@ enum DNSRuleStore {
     static let fileName = "dns-rules.v1.bin"
     static var url: URL? {
         if let group = Bundle.main.object(forInfoDictionaryKey: "VayuAppGroup") as? String,
-           let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) { return container.appendingPathComponent(fileName) }
+           let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) { return StorageContext.container(container).appendingPathComponent(fileName) }
         #if os(macOS)
         // The Mac tunnel is a system extension running as root, and macOS gives it no App Group container. It keeps its own copy of the
         // snapshot in its private temporary folder; the app sends the rules in a message each time it connects or the lists change.
         // (Only the tunnel uses this: the app itself always has the group container.)
-        if Bundle.main.bundlePath.contains(".systemextension") { return FileManager.default.temporaryDirectory.appendingPathComponent(fileName) }
+        if Bundle.main.bundlePath.contains(".systemextension") { return StorageContext.container(FileManager.default.temporaryDirectory).appendingPathComponent(fileName) }
         #endif
         return nil
     }
@@ -305,9 +545,13 @@ enum DNSRuleStore {
         guard let url else { throw AppIssue(message: "App Group access is unavailable. Rebuild with the tunnel's provisioning.") }
         try snapshot.encoded().write(to: url, options: .atomic)
     }
-    static func load() -> DNSRuleSnapshot {
-        guard let url, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16 + 8 + DNSRuleSnapshot.maximumRules * 8,
-              let data = try? Data(contentsOf: url), let snapshot = try? DNSRuleSnapshot.decode(data) else { return DNSRuleSnapshot() }
+    /// Whether a snapshot with something in it is saved, without reading it all.
+    static var hasRules: Bool { (url.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? 0) > 24 }
+    static func load() -> DNSRuleSnapshot { loadIfReadable() ?? DNSRuleSnapshot() }
+    /// The published rules, or nil when the file is missing, too large or does not decode. An empty set the app really published decodes fine and is not nil.
+    static func loadIfReadable() -> DNSRuleSnapshot? {
+        guard let url, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 8 + 10 * 4 + DNSRuleSnapshot.maximumRules * 8,
+              let data = try? Data(contentsOf: url), let snapshot = try? DNSRuleSnapshot.decode(data) else { return nil }
         return snapshot
     }
 }
@@ -426,7 +670,8 @@ struct TunnelDiagnosticRequest: Codable {
     }
     /// Mac only: the compiled snapshot itself, prefixed so the tunnel can tell it from a plain request.
     private static let rulesMagic = Data("VSRULES1".utf8)
-    static func rulesMessage(_ snapshot: DNSRuleSnapshot) -> Data { rulesMagic + snapshot.encoded() }
+    static func rulesMessage(_ snapshot: DNSRuleSnapshot) -> Data { rulesMessage(encoded: snapshot.encoded()) }
+    static func rulesMessage(encoded: Data) -> Data { rulesMagic + encoded }
     static func rules(in data: Data) -> DNSRuleSnapshot? {
         guard data.count > rulesMagic.count, data.prefix(rulesMagic.count) == rulesMagic else { return nil }
         return try? DNSRuleSnapshot.decode(Data(data.dropFirst(rulesMagic.count)))

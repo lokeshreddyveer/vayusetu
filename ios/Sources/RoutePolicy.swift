@@ -283,7 +283,7 @@ enum ResolverBootstrap {
         func clear() { lock.lock(); entries = [:]; lock.unlock(); if let file { try? FileManager.default.removeItem(at: file) } }
     }
     /// Kept on disk in the process's own cache folder. The addresses are public provider addresses and are re-validated on every read.
-    static let sharedCache = Cache(file: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("resolver-bootstrap.json"))
+    static let sharedCache = Cache(file: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent(StorageContext.name("resolver-bootstrap") + ".json"))
 
     enum PathState: Equatable, ExpressibleByBooleanLiteral {
         case satisfied, unsatisfied, unknown
@@ -440,13 +440,13 @@ enum VPNActivationRecovery {
 enum TrustedNetworks {
     static let key = "trusted-wifi"
     static let limit = 20
-    static var saved: [String] { normalized(UserDefaults.standard.stringArray(forKey: key) ?? []) }
+    static var saved: [String] { normalized(StorageContext.defaults.stringArray(forKey: key) ?? []) }
     static func normalized(_ names: [String]) -> [String] {
         var seen = Set<String>(); var out: [String] = []
         for raw in names { let name = raw.trimmingCharacters(in: .whitespacesAndNewlines); if !name.isEmpty, name.utf8.count <= 32, seen.insert(name).inserted { out.append(name) } }
         return Array(out.prefix(limit))
     }
-    static func save(_ names: [String]) { UserDefaults.standard.set(normalized(names), forKey: key) }
+    static func save(_ names: [String]) { StorageContext.defaults.set(normalized(names), forKey: key) }
     /// The names that actually take effect for a connection.
     static func active(strict: Bool) -> [String] { strict ? [] : saved }
     static func rules(strict: Bool) -> [NEOnDemandRule] {

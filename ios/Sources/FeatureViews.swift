@@ -17,6 +17,7 @@ struct BackupPanel: View {
     @State private var includeCredentials = false
     @State private var busy = false
     @State private var message = ""
+    @State private var confirmation = ""
     @State private var exporting = false
     @State private var importing = false
     @State private var confirming = false
@@ -29,8 +30,12 @@ struct BackupPanel: View {
             Toggle("Include Credentials & Endpoints", isOn: $includeCredentials)
             if includeCredentials { Text("Includes private VPN keys and personalized URLs. Protect the file and password separately.").font(.caption).foregroundStyle(.orange) }
             SecureField("Backup password · 12+ characters", text: $password).textContentType(.newPassword)
+            SecureField("Type the password again", text: $confirmation).textContentType(.newPassword)
+            if !confirmation.isEmpty, confirmation != password { Text("The two passwords differ.").font(.caption).foregroundStyle(.orange).accessibilityLabel("The two passwords differ.") }
+            if confirmation.isEmpty, password.utf8.count >= 12 { Text("Type the password again to export. Restoring needs only the password.").font(.caption).foregroundStyle(.secondary) }
+            if !password.isEmpty, password.utf8.count < 12 { Text("Use at least 12 characters.").font(.caption).foregroundStyle(.orange) }
             HStack {
-                Button("Export Backup", systemImage: "square.and.arrow.up") { exportBackup() }
+                Button("Export Backup", systemImage: "square.and.arrow.up") { exportBackup() }.disabled(password != confirmation)
                 Button("Restore Backup", systemImage: "square.and.arrow.down") { importing = true }.disabled(tunnel.running || tunnel.busy || store.testing)
             }.buttonStyle(.bordered).vsTapHaptic().disabled(busy || password.utf8.count < 12 || password.utf8.count > 1024)
             if busy { ProgressView("Protecting your configuration…") }
@@ -64,7 +69,7 @@ struct BackupPanel: View {
             let snapshot = try store.backupSnapshot(includeCredentials: includeCredentials); let secret = password
             busy = true; message = ""
             Task {
-                defer { busy = false; password = "" }
+                defer { busy = false; password = ""; confirmation = "" }
                 do {
                     let data = try await Task.detached(priority: .userInitiated) { try BackupCrypto.encrypt(snapshot, password: secret) }.value
                     document = EncryptedBackupDocument(data: data); exporting = true
@@ -78,7 +83,7 @@ struct BackupPanel: View {
             let data = try LocalFiles.read(url, maximum: 12_000_000); let secret = password
             busy = true; message = ""
             Task {
-                defer { busy = false; password = "" }
+                defer { busy = false; password = ""; confirmation = "" }
                 do {
                     pending = try await Task.detached(priority: .userInitiated) { try BackupCrypto.decrypt(data, password: secret) }.value
                     confirming = true

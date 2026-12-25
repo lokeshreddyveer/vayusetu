@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Public Suffix List, https://publicsuffix.org, Mozilla Public License 2.0.
 // Pinned 2026-10-11; protects rule scope against public suffixes, including private suffixes.
 enum PublicSuffixData { static let rules = """

@@ -7,10 +7,12 @@ export GOCACHE="$PWD/build/go-cache"
 export GOTOOLCHAIN=local
 # Preserve WireGuard's continuous-clock runtime fix against the current Go source.
 TASK_GOROOT="$PWD/build/patched-go"
-if [ ! -f "$TASK_GOROOT/.prepared" ]; then
+GO_VERSION="$(head -n 1 Tools/go/VERSION)"
+if [ ! -f "$TASK_GOROOT/.prepared" ] || [ "$(cat "$TASK_GOROOT/.prepared")" != "$GO_VERSION" ]; then
+    rm -rf "$TASK_GOROOT"
     mkdir -p "$TASK_GOROOT"
     /usr/bin/rsync -a Tools/go/ "$TASK_GOROOT/"
-    /usr/bin/python3 - "$TASK_GOROOT" <<'PY'
+    /usr/bin/python3 - "$TASK_GOROOT" "$GO_VERSION" <<'PY'
 import sys
 from pathlib import Path
 root=Path(sys.argv[1])
@@ -20,7 +22,7 @@ for name in ['sys_darwin.go','sys_darwin_amd64.s','sys_darwin_arm64.s']:
     assert 'libc_mach_absolute_time' in text
     text=text.replace('libc_mach_absolute_time','libc_mach_continuous_time').replace(' mach_absolute_time ', ' mach_continuous_time ')
     p.write_text(text)
-(root/'.prepared').touch()
+(root/'.prepared').write_text(sys.argv[2])
 PY
 fi
 export GOROOT="$TASK_GOROOT"

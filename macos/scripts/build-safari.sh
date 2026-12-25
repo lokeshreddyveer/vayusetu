@@ -17,6 +17,7 @@ for name in ads privacy security social annoyances custom; do
         xcrun swiftc -swift-version 5 -g -O -sdk "$sdk" -target "$arch-apple-macos14.0" -module-cache-path build/module-cache -parse-as-library -emit-executable -application-extension -module-name "$product" ../Extensions/SafariContentBlocker/ContentBlockerRequestHandler.swift -o "build/safari/$product-$arch" -framework Foundation -framework AppKit -framework SafariServices -framework UniformTypeIdentifiers -Xlinker -e -Xlinker _NSExtensionMain
     done
     xcrun lipo -create "build/safari/$product-arm64" "build/safari/$product-x86_64" -output "$ext/Contents/MacOS/$product"
+    bash scripts/strip-symbols.sh "$ext/Contents/MacOS/$product"
     python3 - "$app" "$product" "$name" "$cap" <<'PY'
 import plistlib,sys
 from pathlib import Path

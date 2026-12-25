@@ -4,7 +4,6 @@
 <dict>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)app.vayusetu.ios.shared</string>
 		<string>$(AppIdentifierPrefix)app.vayusetu.ios.preview</string>
 	</array>
 </dict>

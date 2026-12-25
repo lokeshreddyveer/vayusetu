@@ -156,30 +156,36 @@ import Network
         check(rules.decide("www.ads.example") == .allow && rules.decide("ok.tracker.net") == .allow && rules.decide("a.ok.tracker.net") == .allow)
         check(rules.decide("tracker.net") == .block && rules.decide("other.tracker.net") == .block)
         check(DNSRuleSnapshot().decide("ads.example") == .noMatch && rules.decide("") == .noMatch)
-        // Precedence contract (see Docs/Architecture/DNS-Rule-Precedence.md): an allow rule always beats a block rule that matches the same
-        // name, however specific the block is. Website Exceptions rely on this to switch filtering off for a whole site.
-        func snapshot(blockSuffix: [String] = [], blockExact: [String] = [], allowSuffix: [String] = [], allowExact: [String] = []) -> DNSRuleSnapshot {
+        // Precedence contract (see Docs/Architecture/DNS-Rule-Precedence.md): the user's rules beat list rules; within a tier the rule with the
+        // most labels wins; equally specific conflicts allow. ios/Tests/Fixtures/precedence.json covers the same ground for every engine.
+        func snapshot(blockSuffix: [String] = [], blockExact: [String] = [], allowSuffix: [String] = [], allowExact: [String] = [],
+                      userBlockSuffix: [String] = [], userAllowSuffix: [String] = []) -> DNSRuleSnapshot {
             var r = DNSRuleSnapshot()
             r.blockSuffix = Set(blockSuffix.map(h)); r.blockExact = Set(blockExact.map(h)); r.allowSuffix = Set(allowSuffix.map(h)); r.allowExact = Set(allowExact.map(h))
+            r.userBlockSuffix = Set(userBlockSuffix.map(h)); r.userAllowSuffix = Set(userAllowSuffix.map(h))
             return r
         }
-        let parentAllow = snapshot(blockSuffix: ["ads.example.com"], allowSuffix: ["example.com"])                       // allowed parent, blocked subdomain
-        check(parentAllow.decide("ads.example.com") == .allow && parentAllow.decide("x.ads.example.com") == .allow && parentAllow.decide("example.com") == .allow)
+        let parentAllow = snapshot(blockSuffix: ["ads.example.com"], allowSuffix: ["example.com"])                       // the more specific list block wins
+        check(parentAllow.decide("ads.example.com") == .block && parentAllow.decide("x.ads.example.com") == .block && parentAllow.decide("example.com") == .allow)
         let childAllow = snapshot(blockSuffix: ["example.com"], allowSuffix: ["ok.example.com"])                          // blocked parent, allowed subdomain
         check(childAllow.decide("ok.example.com") == .allow && childAllow.decide("a.ok.example.com") == .allow)
         check(childAllow.decide("example.com") == .block && childAllow.decide("other.example.com") == .block && childAllow.decide("x.other.example.com") == .block)
         let exactAllow = snapshot(blockSuffix: ["example.com"], allowExact: ["example.com"])                              // an exact allow covers only that name
         check(exactAllow.decide("example.com") == .allow && exactAllow.decide("www.example.com") == .block)
-        let exactBlock = snapshot(blockExact: ["a.example.com"], allowSuffix: ["example.com"])                            // exact block loses to a suffix allow
-        check(exactBlock.decide("a.example.com") == .allow)
+        let exactBlock = snapshot(blockExact: ["a.example.com"], allowSuffix: ["example.com"])                            // the exact block is more specific
+        check(exactBlock.decide("a.example.com") == .block && exactBlock.decide("b.example.com") == .allow)
         let both = snapshot(blockSuffix: ["example.com"], blockExact: ["example.com"], allowSuffix: ["example.com"], allowExact: ["example.com"])
-        check(both.decide("example.com") == .allow && both.decide("deep.sub.example.com") == .allow)                      // identical-priority conflict: allow
-        let site = snapshot(blockSuffix: ["site", "ads.news.site", "tracker.news.site"], allowSuffix: ["news.site"])       // a Website Exception on news.site
+        check(both.decide("example.com") == .allow && both.decide("deep.sub.example.com") == .allow)                      // equally specific conflict: allow
+        let mixedTie = snapshot(blockSuffix: ["a.example.com"], allowExact: ["a.example.com"])                            // exact allow ties with a suffix block on the name
+        check(mixedTie.decide("a.example.com") == .allow && mixedTie.decide("x.a.example.com") == .block)
+        let site = snapshot(blockSuffix: ["site", "ads.news.site", "tracker.news.site"], userAllowSuffix: ["news.site"])   // a Website Exception on news.site is a user rule
         check(site.decide("news.site") == .allow && site.decide("ads.news.site") == .allow && site.decide("cdn.tracker.news.site") == .allow)
         check(site.decide("other.site") == .block && site.decide("notnews.site") == .block)                               // other sites are untouched
+        let userBlock = snapshot(allowSuffix: ["example.com"], userBlockSuffix: ["ads.example.com"])                       // a user block beats a list allow, however general
+        check(userBlock.decide("ads.example.com") == .block && userBlock.decide("www.example.com") == .allow)
         let boundary = snapshot(blockSuffix: ["notexample.com"], allowSuffix: ["example.com"])                            // label boundaries, not substrings
         check(boundary.decide("notexample.com") == .block && boundary.decide("xexample.com") == .noMatch)
-        for original in [parentAllow, childAllow, exactAllow, exactBlock, both, site, boundary] {                           // the decisions survive the stored format
+        for original in [parentAllow, childAllow, exactAllow, exactBlock, both, mixedTie, site, userBlock, boundary] {                           // the decisions survive the stored format
             let restored = try DNSRuleSnapshot.decode(original.encoded())
             for name in ["example.com", "ads.example.com", "ok.example.com", "a.ok.example.com", "www.example.com", "news.site", "ads.news.site", "other.site", "notexample.com"] {
                 check(restored.decide(name) == original.decide(name))
@@ -187,12 +193,69 @@ import Network
         }
         // Cross-language fixture: the Go DNS filter must read exactly what the app writes (see dnsfilter_test.go).
         if let path = ProcessInfo.processInfo.environment["VS_RULE_FIXTURE"] { try rules.encoded().write(to: URL(fileURLWithPath: path)) }
+        if let path = ProcessInfo.processInfo.environment["VS_RULE_FIXTURE"] { try rules.identity.write(toFile: path + ".digest", atomically: true, encoding: .utf8) }
+        // The identity separates snapshots the rule count cannot: same number of rules, different rules; and it is stable.
+        var sameCount = rules; sameCount.blockSuffix = Set(rules.blockSuffix.map { $0 &+ 1 })
+        check(sameCount.count == rules.count && sameCount.identity != rules.identity && rules.identity == rules.identity && rules.identity.count == 16)
+        check((try DNSRuleSnapshot.decode(rules.encoded())).identity == rules.identity)
+        // What the app concludes from the tunnel's report: same count with another snapshot, or no identity at all, is not delivery.
+        var held = DNSOnlyCounters(); held.rules = UInt64(rules.count); held.rulesDigest = rules.identity
+        check(held.holdsSentRules(count: rules.count, identity: rules.identity))
+        held.rulesDigest = sameCount.identity
+        check(!held.holdsSentRules(count: rules.count, identity: rules.identity))
+        held.rulesDigest = nil
+        check(held.holdsSentRules(count: rules.count, identity: rules.identity))   // identity unknown: no resend loop, one notice instead
+        held.rulesDigest = rules.identity; held.rules = 0
+        check(!held.holdsSentRules(count: rules.count, identity: rules.identity))
+        held.rules = 7
+        check(held.holdsSentRules(count: 0, identity: "", sentAny: false))   // nothing sent yet, so any non-empty tunnel is fine
+        check(held.rulesDelivery(count: 0, identity: "", sentAny: true) == .different)   // an empty set was sent, the tunnel still holds old rules
+        held.rules = 0
+        check(held.rulesDelivery(count: 0, identity: "", sentAny: true) == .held)
+        check(held.rulesDelivery(count: 0, identity: "", sentAny: false) == .missing)
+        held.rules = UInt64(rules.count); held.rulesDigest = nil
+        check(held.rulesDelivery(count: rules.count, identity: rules.identity, sentAny: true) == .identityUnknown)   // older tunnel: noted once, not resent
+        held.rulesDigest = sameCount.identity
+        check(held.rulesDelivery(count: rules.count, identity: rules.identity, sentAny: true) == .different)
+        held.rules = UInt64(rules.count + 1); held.rulesDigest = rules.identity
+        check(held.rulesDelivery(count: rules.count, identity: rules.identity, sentAny: true) == .different)
         let restored = try DNSRuleSnapshot.decode(rules.encoded())
         check(restored == rules && restored.count == 5)
         check((try? DNSRuleSnapshot.decode(Data("junk".utf8))) == nil)
         check((try? DNSRuleSnapshot.decode(rules.encoded().dropLast(3))) == nil)                          // truncated file is rejected
         var bad = rules.encoded(); bad[8] = 0xff; bad[9] = 0xff; bad[10] = 0xff                           // inflated count
         check((try? DNSRuleSnapshot.decode(bad)) == nil)
+        // Version 2 adds the security-list sets. The Go reader must read exactly what the app writes (dnsfilter_test.go, VS_RULE_FIXTURE_V2),
+        // and a file without threats must still be written as version 1, so a tunnel from before version 2 can read it.
+        var withThreats = DNSRuleSnapshot()
+        withThreats.blockSuffix = [h("ads.example"), h("malware.test")]; withThreats.blockExact = [h("exact-threat.org")]
+        withThreats.allowSuffix = [h("ok.malware.test")]; withThreats.threatSuffix = [h("malware.test")]; withThreats.threatExact = [h("exact-threat.org")]
+        let v2Bytes = withThreats.encoded()
+        check(v2Bytes.prefix(8) == DNSRuleSnapshot.magicV2 && rules.encoded().prefix(8) == DNSRuleSnapshot.magic)
+        if let path = ProcessInfo.processInfo.environment["VS_RULE_FIXTURE_V2"] { try v2Bytes.write(to: URL(fileURLWithPath: path)) }
+        if let path = ProcessInfo.processInfo.environment["VS_RULE_FIXTURE_V2"] { try withThreats.identity.write(toFile: path + ".digest", atomically: true, encoding: .utf8) }
+        let decodedV2 = try DNSRuleSnapshot.decode(v2Bytes)
+        check(decodedV2 == withThreats && decodedV2.isThreat("malware.test") && decodedV2.isThreat("x.malware.test") && decodedV2.isThreat("exact-threat.org"))
+        check(!decodedV2.isThreat("sub.exact-threat.org") && !decodedV2.isThreat("ads.example") && !decodedV2.isThreat("notmalware.test"))
+        check(decodedV2.decide("malware.test") == .block && decodedV2.decide("ok.malware.test") == .allow)
+        // Version 3 adds the user's own rules, consulted before the lists; the Go reader must agree (VS_RULE_FIXTURE_V3).
+        var withUser = withThreats
+        withUser.userAllowSuffix = [h("ads.example")]; withUser.userBlockSuffix = [h("ok.malware.test")]; withUser.userBlockExact = [h("fresh.org")]
+        let v3Bytes = withUser.encoded()
+        check(v3Bytes.prefix(8) == DNSRuleSnapshot.magicV3)
+        if let path = ProcessInfo.processInfo.environment["VS_RULE_FIXTURE_V3"] { try v3Bytes.write(to: URL(fileURLWithPath: path)) }
+        if let path = ProcessInfo.processInfo.environment["VS_RULE_FIXTURE_V3"] { try withUser.identity.write(toFile: path + ".digest", atomically: true, encoding: .utf8) }
+        let decodedV3 = try DNSRuleSnapshot.decode(v3Bytes)
+        check(decodedV3 == withUser && decodedV3.count == withUser.count && decodedV3.isThreat("malware.test"))
+        check(decodedV3.decide("ads.example") == .allow && decodedV3.decide("x.ads.example") == .allow)       // a user allow beats the list block
+        check(decodedV3.decide("ok.malware.test") == .block && decodedV3.decide("fresh.org") == .block && decodedV3.decide("a.fresh.org") == .noMatch)
+        check((try? DNSRuleSnapshot.decode(v3Bytes.dropLast(5))) == nil)
+        check(withUser.storedCount == withUser.count + 2 && withUser.storedCount == 9)                                    // the readers' cap counts the threat tags too
+        let decodedV1 = try DNSRuleSnapshot.decode(rules.encoded())
+        check(decodedV1.threatSuffix.isEmpty && decodedV1.threatExact.isEmpty && !decodedV1.isThreat("ads.example"))     // an older file has no threats
+        check((try? DNSRuleSnapshot.decode(v2Bytes.dropLast(8))) == nil)                                                // a truncated version 2 file is refused
+        var v2Inflated = v2Bytes; v2Inflated[8 + 4 * 4] = 0xff; v2Inflated[8 + 4 * 4 + 1] = 0xff; v2Inflated[8 + 4 * 4 + 2] = 0xff
+        check((try? DNSRuleSnapshot.decode(v2Inflated)) == nil)                                                         // an inflated threat count too
 
         // Runtime with rules: a blocked query is answered locally and counted; nothing is sent upstream
         var written: [Data] = []; let writeLock = NSLock()

@@ -29,7 +29,7 @@ struct VSProfilesScreen: View {
     var isRootTab = false
     @ScaledMetric(relativeTo: .title) private var headerSize = 28
     @State private var search = ""
-    @AppStorage("profiles-sort-order") private var sort = "Recently Used"
+    @AppStorage("profiles-sort-order", store: StorageContext.defaults) private var sort = "Recently Used"
     @State private var protocolFilter = "All Profiles"
     @FocusState private var searchFocused: Bool
     @State private var switching: SavedProfile?
@@ -46,7 +46,7 @@ struct VSProfilesScreen: View {
     @State private var switchingNative: ManualVPNDraftSummary?
     @State private var deletingNative: ManualVPNDraftSummary?
     @State private var showingQRScanner = false
-    @StateObject private var diagnosticsNetwork = NetworkDiagnostics()
+    @StateObject private var diagnosticsNetwork = NetworkDiagnostics.shared
     @State private var scannedConfiguration: String?
     @State private var qrProfile: SavedProfile?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -239,7 +239,7 @@ struct VSProfilesScreen: View {
                 profilesHeader.padding(.horizontal, 16)
                 ContentUnavailableView { Label("No profiles yet", systemImage: "square.stack.3d.up") } description: { Text("Import a WireGuard configuration from your VPN provider.") } actions: { Button("Add VPN Profile") {
                     showingAddProfile = true
-                }.buttonStyle(.borderedProminent).vsTapHaptic().disabled(tunnel.busy || store.connectionOperation) }.background(VSDesign.background) }.background(VSDesign.background))
+                }.buttonStyle(.borderedProminent).controlSize(.large).vsTapHaptic().disabled(tunnel.busy || store.connectionOperation) }.background(VSDesign.background) }.background(VSDesign.background))
         }
         #if os(macOS)
         return AnyView(HSplitView {

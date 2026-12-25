@@ -7,7 +7,7 @@ struct ConfigurationBackup: Codable, Sendable {
     struct VPN: Codable, Sendable { let name: String; let configuration: String }
     struct DNS: Codable, Sendable { let name: String; let endpoint: String; var bootstrapAddresses: [String]? = nil }
     struct ProfileMetadata: Codable, Sendable { let name: String; let kind: String }
-    struct RuleMetadata: Codable, Sendable { let domain: String; let action: String; let scope: String; let enabled: Bool }
+    struct RuleMetadata: Codable, Sendable { let domain: String; let action: String; let scope: String; let enabled: Bool; var source: String? = nil }
     struct ListMetadata: Codable, Sendable { let name: String; let url: String? }
     var nativeIKEv2: [ManualVPNDraft]? = nil
     var metadata: [ProfileMetadata]? = nil
@@ -21,7 +21,7 @@ struct ConfigurationBackup: Codable, Sendable {
     func validate() throws {
         guard [1, 2].contains(version), vpn.count <= 50, dns.count <= 50, (nativeIKEv2?.count ?? 0) <= 100 else { throw AppIssue(message: "Unsupported backup or too many profiles (maximum 50 of each).") }
         guard (metadata?.count ?? 0) <= 200, (rules?.count ?? 0) <= 50_000, (lists?.count ?? 0) <= 100 else { throw AppIssue(message: "Backup metadata exceeds its safety limits.") }
-        for item in metadata ?? [] { try Self.validateName(item.name, maximumBytes: item.kind == "ikev2" ? 128 : 80); guard (version == 2 ? ["vpn", "dns", "ikev2"] : ["vpn", "dns"]).contains(item.kind) else { throw AppIssue(message: "Unknown metadata profile type.") } }
+        for item in metadata ?? [] { try Self.validateName(item.name, maximumCharacters: item.kind == "ikev2" ? 128 : 80); guard (version == 2 ? ["vpn", "dns", "ikev2"] : ["vpn", "dns"]).contains(item.kind) else { throw AppIssue(message: "Unknown metadata profile type.") } }
         for item in rules ?? [] { guard !item.domain.isEmpty, item.domain.utf8.count <= 253, ["allow", "block"].contains(item.action), ["exact", "domainAndSubdomains"].contains(item.scope) else { throw AppIssue(message: "Invalid backup rule.") } }
         for item in lists ?? [] { try Self.validateName(item.name); if let source = item.url { guard source.utf8.count <= 4096, let url = URL(string: source), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil, url.fragment == nil else { throw AppIssue(message: "Invalid backup list source.") } } }
         if includesCredentials == false && (!vpn.isEmpty || !dns.isEmpty || !(nativeIKEv2 ?? []).isEmpty || (lists ?? []).contains(where: { $0.url != nil })) { throw AppIssue(message: "Credential-free backup contains secret-bearing configuration.") }
@@ -35,8 +35,9 @@ struct ConfigurationBackup: Codable, Sendable {
         }
         for item in dns { try Self.validateName(item.name); _ = try DNSService.endpoint(item.endpoint); if let addresses = item.bootstrapAddresses, !addresses.isEmpty { _ = try ResolverBootstrap.validated(addresses) } }
     }
-    private static func validateName(_ name: String, maximumBytes: Int = 80) throws {
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= maximumBytes else { throw AppIssue(message: "Backup contains an invalid profile name.") }
+    /// The app limits names to 80 characters when it saves them, so the backup counts characters too; a name in Telugu or with emoji is fine to save and must be fine to back up.
+    private static func validateName(_ name: String, maximumCharacters: Int = 80) throws {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.count <= maximumCharacters else { throw AppIssue(message: "Backup contains an invalid profile name.") }
     }
 }
 
@@ -70,13 +71,20 @@ enum BackupCrypto {
     }
     static func decrypt(_ data: Data, password: String) throws -> ConfigurationBackup {
         guard data.count <= 12_000_000 else { throw AppIssue(message: "Backup exceeds the 12 MB file limit.") }
-        do {
-            let envelope = try JSONDecoder().decode(Envelope.self, from: data)
-            guard envelope.version == 1, envelope.rounds == rounds, envelope.salt.count == 32, envelope.sealed.count <= 8_000_028 else { throw AppIssue(message: "Unsupported backup format.") }
-            let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: envelope.sealed), using: key(password: password, salt: envelope.salt), authenticating: magic + envelope.salt)
-            let backup = try JSONDecoder().decode(ConfigurationBackup.self, from: plain)
-            try backup.validate(); return backup
-        } catch { throw AppIssue(message: "Could not open backup. Check the password and file integrity.") }
+        let envelope: Envelope
+        do { envelope = try JSONDecoder().decode(Envelope.self, from: data) }
+        catch { throw AppIssue(message: "This is not a VayuSetu backup file, or it is damaged.") }
+        // The envelope is checked before the password is used, so a newer format is not blamed on the password.
+        guard envelope.version == 1, envelope.rounds == rounds, envelope.salt.count == 32, envelope.sealed.count <= 8_000_028 else { throw AppIssue(message: "Unsupported backup format. It may come from a newer version.") }
+        let plain: Data
+        do { plain = try AES.GCM.open(AES.GCM.SealedBox(combined: envelope.sealed), using: key(password: password, salt: envelope.salt), authenticating: magic + envelope.salt) }
+        catch { throw AppIssue(message: "Could not open backup. Check the password and file integrity.") }
+        // The password was right: anything wrong from here on is the content, and says so instead of blaming the password.
+        let backup: ConfigurationBackup
+        do { backup = try JSONDecoder().decode(ConfigurationBackup.self, from: plain) }
+        catch { throw AppIssue(message: "The backup opened, but its content could not be read. It may come from a newer version.") }
+        try backup.validate()
+        return backup
     }
 }
 

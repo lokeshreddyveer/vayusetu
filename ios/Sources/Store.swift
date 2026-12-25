@@ -12,18 +12,18 @@ import VayuSetuCore
     @Published private(set) var connectionOperation = false
     private var connectionTask: Task<Void, Never>?
     private var appOperationID = UUID()
-    @Published private(set) var lastUsed: [String: Date] = (UserDefaults.standard.dictionary(forKey: "profile-last-used") as? [String: Date]) ?? [:]
+    @Published private(set) var lastUsed: [String: Date] = (StorageContext.defaults.dictionary(forKey: "profile-last-used") as? [String: Date]) ?? [:]
     /// The user chose "No VPN profile": only the local DNS tunnel runs. Any profile selection clears it.
-    @Published private(set) var dnsOnlyChosen = false { didSet { UserDefaults.standard.set(dnsOnlyChosen, forKey: "no-vpn-profile") } }
-    @Published var selectedManualProfile: UUID? { didSet { UserDefaults.standard.set(selectedManualProfile?.uuidString, forKey: "selected-manual-profile"); if selectedManualProfile != nil { dnsOnlyChosen = false } } }
-    @Published var selected: UUID? { didSet { UserDefaults.standard.set(selected?.uuidString, forKey: "selected-profile"); if selected != nil { dnsOnlyChosen = false } } }
+    @Published private(set) var dnsOnlyChosen = false { didSet { StorageContext.defaults.set(dnsOnlyChosen, forKey: "no-vpn-profile") } }
+    @Published var selectedManualProfile: UUID? { didSet { StorageContext.defaults.set(selectedManualProfile?.uuidString, forKey: "selected-manual-profile"); if selectedManualProfile != nil { dnsOnlyChosen = false } } }
+    @Published var selected: UUID? { didSet { StorageContext.defaults.set(selected?.uuidString, forKey: "selected-profile"); if selected != nil { dnsOnlyChosen = false } } }
     // Protection coordinator state (ADR-011). `selection` holds what the user asked for; what is actually running is
     // always derived from the tunnels, the OS and the extension, never from these requests.
     @Published var selection = ProtectionSelection()
     @Published private(set) var savedNetwork: SavedNetworkMode?
     @Published private(set) var protectionBusy = false
     /// The power button asks which mode to use until the user has picked one from its own selector.
-    @Published private(set) var powerModeChosen = UserDefaults.standard.bool(forKey: "power-mode-chosen") { didSet { UserDefaults.standard.set(powerModeChosen, forKey: "power-mode-chosen") } }
+    @Published private(set) var powerModeChosen = StorageContext.defaults.bool(forKey: "power-mode-chosen") { didSet { StorageContext.defaults.set(powerModeChosen, forKey: "power-mode-chosen") } }
     @Published var protectionNotice = "" { didSet { scheduleNoticeClear() } }
     private var noticeClear: Task<Void, Never>?
     /// The latest end-to-end DNS check through the device's own DNS path; the only thing besides observed query counts that turns the DNS pill green.
@@ -40,11 +40,11 @@ import VayuSetuCore
     @Published private(set) var resolverSuggestion: ResolverSuggestion?
     @Published var pendingDecision: ProtectionDecision?
     /// VayuSetu DNS over WireGuard: send the filter's upstream queries outside the VPN. Off by default (inside the VPN).
-    @Published var dnsUpstreamDirect = UserDefaults.standard.bool(forKey: "dns-upstream-direct") { didSet { UserDefaults.standard.set(dnsUpstreamDirect, forKey: "dns-upstream-direct") } }
-    @Published var mode: RoutingMode = .vpnFirst { didSet { UserDefaults.standard.set(mode.rawValue, forKey: "routing-mode") } }
-    @Published var onDemand = false { didSet { UserDefaults.standard.set(onDemand, forKey: "on-demand") } }
-    @Published var strictRouting = true { didSet { UserDefaults.standard.set(strictRouting, forKey: "strict-routing") } }
-    @Published var requireNativeIPv6 = false { didSet { UserDefaults.standard.set(requireNativeIPv6, forKey: "require-native-ipv6") } }
+    @Published var dnsUpstreamDirect = StorageContext.defaults.bool(forKey: "dns-upstream-direct") { didSet { StorageContext.defaults.set(dnsUpstreamDirect, forKey: "dns-upstream-direct") } }
+    @Published var mode: RoutingMode = .vpnFirst { didSet { StorageContext.defaults.set(mode.rawValue, forKey: "routing-mode") } }
+    @Published var onDemand = false { didSet { StorageContext.defaults.set(onDemand, forKey: "on-demand") } }
+    @Published var strictRouting = true { didSet { StorageContext.defaults.set(strictRouting, forKey: "strict-routing") } }
+    @Published var requireNativeIPv6 = false { didSet { StorageContext.defaults.set(requireNativeIPv6, forKey: "require-native-ipv6") } }
     let tunnel = TunnelController()
     let filtering = FilteringController()
     let systemDNS = SystemDNSController()
@@ -55,8 +55,8 @@ import VayuSetuCore
     @Published var selectedDNS: UUID?
     @Published var dnsName = ""
     /// Backups used only when the main choice fails: a second encrypted resolver and a second VPN profile.
-    @Published var backupDNS: UUID? { didSet { UserDefaults.standard.set(backupDNS?.uuidString, forKey: "backup-dns") } }
-    @Published var backupProfile: UUID? { didSet { UserDefaults.standard.set(backupProfile?.uuidString, forKey: "backup-profile") } }
+    @Published var backupDNS: UUID? { didSet { StorageContext.defaults.set(backupDNS?.uuidString, forKey: "backup-dns") } }
+    @Published var backupProfile: UUID? { didSet { StorageContext.defaults.set(backupProfile?.uuidString, forKey: "backup-profile") } }
     @Published var bootstrapAddresses: [String] = []
     @Published var endpoint = "" { didSet { if endpoint != oldValue { invalidateDNS() } } }
     @Published var notice = ""
@@ -64,7 +64,7 @@ import VayuSetuCore
     @Published var probeDomain = "example.com" { didSet { invalidateDNS() } }
     @Published var expectNXDOMAIN = false { didSet { invalidateDNS() } }
     @Published var probeRecordType: DNSRecordType = .a { didSet { invalidateDNS() } }
-    @Published var connectOnLaunch = false { didSet { UserDefaults.standard.set(connectOnLaunch, forKey: "connect-on-launch") } }
+    @Published var connectOnLaunch = false { didSet { StorageContext.defaults.set(connectOnLaunch, forKey: "connect-on-launch") } }
     @Published var result = ""
     /// The current run of the Checks screen, kept here so it survives leaving and re-entering the screen and is the one place that says whether the results on show are complete and current.
     @Published var checkRun = CheckRun()
@@ -74,18 +74,18 @@ import VayuSetuCore
     private var storageWritable = true
     private let location: URL
     init() {
-        location = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent((Bundle.main.object(forInfoDictionaryKey: "VayuStorageDirectory") as? String) ?? "VayuSetu").appendingPathComponent("profiles.json")
+        location = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(StorageContext.directory((Bundle.main.object(forInfoDictionaryKey: "VayuStorageDirectory") as? String) ?? "VayuSetu")).appendingPathComponent("profiles.json")
         forwarding = [filtering.objectWillChange, systemDNS.objectWillChange].map { publisher in
             publisher.sink { [weak self] _ in self?.objectWillChange.send() }
         }
         // Read before any selection assignment below can clear it through the observers.
-        let wantsDNSOnly = UserDefaults.standard.bool(forKey: "no-vpn-profile")
-        backupDNS = UserDefaults.standard.string(forKey: "backup-dns").flatMap(UUID.init)
-        backupProfile = UserDefaults.standard.string(forKey: "backup-profile").flatMap(UUID.init)
+        let wantsDNSOnly = StorageContext.defaults.bool(forKey: "no-vpn-profile")
+        backupDNS = StorageContext.defaults.string(forKey: "backup-dns").flatMap(UUID.init)
+        backupProfile = StorageContext.defaults.string(forKey: "backup-profile").flatMap(UUID.init)
         do {
             try recoverInterruptedRestore()
             loadManualDrafts()
-            selectedManualProfile = UserDefaults.standard.string(forKey: "selected-manual-profile").flatMap(UUID.init(uuidString:))
+            selectedManualProfile = StorageContext.defaults.string(forKey: "selected-manual-profile").flatMap(UUID.init(uuidString:))
             if !manualDrafts.contains(where: { $0.id == selectedManualProfile }) { selectedManualProfile = nil }
             if FileManager.default.fileExists(atPath: location.path) {
                 let data = try Data(contentsOf: location)
@@ -95,17 +95,17 @@ import VayuSetuCore
                 } else { profiles = try JSONDecoder().decode([SavedProfile].self, from: data) }
             }
             guard Set(profiles.map(\.id)).count == profiles.count else { throw AppIssue(message: "Duplicate stored profile identifiers. Saved data has been preserved.") }
-            selected = UserDefaults.standard.string(forKey: "selected-profile").flatMap(UUID.init(uuidString:))
+            selected = StorageContext.defaults.string(forKey: "selected-profile").flatMap(UUID.init(uuidString:))
             if !profiles.contains(where: { $0.id == selected }) { selected = profiles.first?.id }
             if wantsDNSOnly { selected = nil; selectedManualProfile = nil; dnsOnlyChosen = true }
             mode = .vpnFirst
-            if UserDefaults.standard.string(forKey: "routing-mode") == RoutingMode.dnsFirst.rawValue {
+            if StorageContext.defaults.string(forKey: "routing-mode") == RoutingMode.dnsFirst.rawValue {
                 notice = "Direct DNS is now unavailable pending DNS-only bypass verification. Remove any old on-demand VPN configuration before connecting."
             }
-            requireNativeIPv6 = UserDefaults.standard.bool(forKey: "require-native-ipv6")
-            connectOnLaunch = UserDefaults.standard.bool(forKey: "connect-on-launch")
-            onDemand = UserDefaults.standard.bool(forKey: "on-demand")
-            strictRouting = UserDefaults.standard.object(forKey: "strict-routing") as? Bool ?? true
+            requireNativeIPv6 = StorageContext.defaults.bool(forKey: "require-native-ipv6")
+            connectOnLaunch = StorageContext.defaults.bool(forKey: "connect-on-launch")
+            onDemand = StorageContext.defaults.bool(forKey: "on-demand")
+            strictRouting = StorageContext.defaults.object(forKey: "strict-routing") as? Bool ?? true
             if FileManager.default.fileExists(atPath: dnsLocation.path) {
                 let archive = try JSONDecoder().decode(DNSArchive.self, from: Data(contentsOf: dnsLocation))
                 guard archive.version == 1, Set(archive.profiles.map(\.id)).count == archive.profiles.count else { throw AppIssue(message: "Unsupported or corrupt DNS profile storage. Saved data has been preserved.") }
@@ -114,7 +114,7 @@ import VayuSetuCore
             try seedVayuSetuDNS()
             filtering.onDNSRulesPublished = { [weak self] in self?.tunnel.reloadDNSRules() }
             restoreSelection()
-            selectedDNS = UserDefaults.standard.string(forKey: "selected-dns").flatMap(UUID.init(uuidString:))
+            selectedDNS = StorageContext.defaults.string(forKey: "selected-dns").flatMap(UUID.init(uuidString:))
             if let profile = dnsProfiles.first(where: { $0.id == selectedDNS }) ?? dnsProfiles.first {
                 loadDNS(profile)
             } else if let data = try Vault.get("control-d-endpoint") {
@@ -124,7 +124,17 @@ import VayuSetuCore
     }
     /// The built-in provider exists on every install; its upstream resolver is stored like any other endpoint.
     private func seedVayuSetuDNS() throws {
-        guard storageWritable, !dnsProfiles.contains(where: { $0.id == VayuSetuDNS.id }) else { return }
+        guard storageWritable else { return }
+        if let index = dnsProfiles.firstIndex(where: { $0.id == VayuSetuDNS.id }) {
+            // Installs from before the IPv6 bootstrap addresses carry only the two IPv4 ones; bring those up to date and leave anything the owner changed.
+            // Done once, so a choice of exactly the two IPv4 addresses made later is kept.
+            if !StorageContext.defaults.bool(forKey: "vayusetu-dns-bootstrap-v6"), dnsProfiles[index].bootstrapAddresses == ["9.9.9.9", "149.112.112.112"] {
+                var items = dnsProfiles
+                items[index].bootstrapAddresses = VayuSetuDNS.bootstrapAddresses
+                if (try? saveDNS(items)) != nil { dnsProfiles = items; StorageContext.defaults.set(true, forKey: "vayusetu-dns-bootstrap-v6") }
+            } else { StorageContext.defaults.set(true, forKey: "vayusetu-dns-bootstrap-v6") }
+            return
+        }
         try Vault.put(Data(VayuSetuDNS.upstreamEndpoint.utf8), account: "dns-" + VayuSetuDNS.id.uuidString)
         let items = [DNSProfile(id: VayuSetuDNS.id, name: VayuSetuDNS.name, bootstrapAddresses: VayuSetuDNS.bootstrapAddresses)] + dnsProfiles
         try saveDNS(items); dnsProfiles = items
@@ -474,7 +484,7 @@ import VayuSetuCore
             }
             prepareBackupResolver()
             await tunnel.connect(profile: profile, configuration: data, resolver: resolver, mode: mode, onDemand: onDemand || strictRouting, strictRouting: strictRouting, requireNativeIPv6: requireNativeIPv6, bootstrapAddresses: bootstrapAddresses, filtering: useRules, dnsUpstreamDirect: dnsUpstreamDirect, applyResolver: applyResolver)
-            if tunnel.status == .connected || tunnel.status == .connecting { lastUsed[profile.id.uuidString] = Date(); UserDefaults.standard.set(lastUsed, forKey: "profile-last-used") }
+            if tunnel.status == .connected || tunnel.status == .connecting { lastUsed[profile.id.uuidString] = Date(); StorageContext.defaults.set(lastUsed, forKey: "profile-last-used") }
         } catch { notice = error.localizedDescription }
     }
     /// Selecting is a preference; it never starts or stops a tunnel.
@@ -500,7 +510,7 @@ import VayuSetuCore
             }
             guard !Task.isCancelled, !tunnel.running, !tunnel.busy else { throw AppIssue(message: "The previous VPN has not stopped. IKEv2 was not started.") }
             await tunnel.connectIKEv2(draft, strict: strictRouting, allowLAN: tunnel.allowLAN)
-            if tunnel.status == .connected || tunnel.status == .connecting { lastUsed[summary.id.uuidString] = Date(); UserDefaults.standard.set(lastUsed, forKey: "profile-last-used") }
+            if tunnel.status == .connected || tunnel.status == .connecting { lastUsed[summary.id.uuidString] = Date(); StorageContext.defaults.set(lastUsed, forKey: "profile-last-used") }
         } catch { notice = (error as? AppIssue)?.message ?? "Could not prepare the native IKEv2 configuration." }
     }
     var connectionProtocol: String { tunnel.running ? tunnel.protocolName : dnsOnlyChosen ? "Local DNS" : selectedManualProfile == nil ? "WireGuard" : "IKEv2" }
@@ -557,7 +567,7 @@ import VayuSetuCore
             endpoint = try DNSService.endpoint(value).absoluteString; dnsName = profile.name
             bootstrapAddresses = profile.bootstrapAddresses ?? []
             selectedDNS = profile.id; result = ""
-            UserDefaults.standard.set(profile.id.uuidString, forKey: "selected-dns")
+            StorageContext.defaults.set(profile.id.uuidString, forKey: "selected-dns")
         } catch { notice = "Could not load the selected resolver. Its endpoint may be missing from Keychain. (\(error.localizedDescription))" }
     }
     func newDNS() {
@@ -586,7 +596,7 @@ import VayuSetuCore
                 dnsProfiles = items
             }
             try Vault.delete("control-d-endpoint")
-            newDNS(); UserDefaults.standard.removeObject(forKey: "selected-dns")
+            newDNS(); StorageContext.defaults.removeObject(forKey: "selected-dns")
             notice = "Selected resolver and saved VPN configuration removed. Other profiles remain available."
             return true
         } catch { notice = "Could not remove the resolver and saved VPN configuration."; return false }
@@ -634,7 +644,7 @@ import VayuSetuCore
             else { items.append(DNSProfile(id: id, name: name, bootstrapAddresses: bootstrap)) }
             do { try saveDNS(items) } catch { if let old { try? Vault.put(old, account: account) } else { try? Vault.delete(account) }; throw error }
             dnsProfiles = items; selectedDNS = id; endpoint = url.absoluteString
-            UserDefaults.standard.set(id.uuidString, forKey: "selected-dns")
+            StorageContext.defaults.set(id.uuidString, forKey: "selected-dns")
             notice = "Resolver profile saved. Endpoint is stored in Keychain."
         } catch { notice = error is AppIssue ? error.localizedDescription : "Could not save resolver profile." }
     }
@@ -683,7 +693,7 @@ extension AppStore {
             var backup = ConfigurationBackup(version: 2, created: Date(), vpn: [], dns: [])
             backup.includesCredentials = false
             backup.metadata = profiles.map { .init(name: $0.name, kind: "vpn") } + dnsProfiles.filter { $0.id != VayuSetuDNS.id }.map { .init(name: $0.name, kind: "dns") } + manualDrafts.filter { $0.protocolKind == .ikev2 }.map { .init(name: $0.name, kind: "ikev2") }
-            backup.rules = filtering.configuration.rules.map { .init(domain: $0.domain, action: $0.action.rawValue, scope: $0.scope.rawValue, enabled: $0.enabled != false) }
+            backup.rules = filtering.configuration.rules.map { .init(domain: $0.domain, action: $0.action.rawValue, scope: $0.scope.rawValue, enabled: $0.enabled != false, source: $0.source == FilteringController.siteExceptionSource ? $0.source : nil) }
             backup.lists = filtering.configuration.subscriptions.map { .init(name: $0.name, url: nil) }
             return backup
         }
@@ -695,7 +705,7 @@ extension AppStore {
         var backup = ConfigurationBackup(version: 2, created: Date(), vpn: vpn, dns: dns)
         backup.nativeIKEv2 = try manualDrafts.filter { $0.protocolKind == .ikev2 }.map { try manualDraft($0) }
         backup.includesCredentials = true
-        backup.rules = filtering.configuration.rules.map { .init(domain: $0.domain, action: $0.action.rawValue, scope: $0.scope.rawValue, enabled: $0.enabled != false) }
+        backup.rules = filtering.configuration.rules.map { .init(domain: $0.domain, action: $0.action.rawValue, scope: $0.scope.rawValue, enabled: $0.enabled != false, source: $0.source == FilteringController.siteExceptionSource ? $0.source : nil) }
         backup.lists = filtering.configuration.subscriptions.map { .init(name: $0.name, url: $0.url == "Local file" ? nil : $0.url) }
         return backup
     }
@@ -785,12 +795,12 @@ extension AppStore {
         }
     }
     func persistSelection() {
-        if let data = try? JSONEncoder().encode(selection) { UserDefaults.standard.set(data, forKey: "protection-selection") }
-        if let saved = savedNetwork, let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "protection-last-network") }
+        if let data = try? JSONEncoder().encode(selection) { StorageContext.defaults.set(data, forKey: "protection-selection") }
+        if let saved = savedNetwork, let data = try? JSONEncoder().encode(saved) { StorageContext.defaults.set(data, forKey: "protection-last-network") }
     }
     func restoreSelection() {
-        if let data = UserDefaults.standard.data(forKey: "protection-selection"), let value = try? JSONDecoder().decode(ProtectionSelection.self, from: data) { selection = value }
-        if let data = UserDefaults.standard.data(forKey: "protection-last-network"), let value = try? JSONDecoder().decode(SavedNetworkMode.self, from: data) { savedNetwork = value }
+        if let data = StorageContext.defaults.data(forKey: "protection-selection"), let value = try? JSONDecoder().decode(ProtectionSelection.self, from: data) { selection = value }
+        if let data = StorageContext.defaults.data(forKey: "protection-last-network"), let value = try? JSONDecoder().decode(SavedNetworkMode.self, from: data) { savedNetwork = value }
         selection.safariAdblockEnabled = filtering.configuration.safariDesired
     }
 
@@ -891,7 +901,9 @@ extension AppStore {
         for name in ["pagead2.googlesyndication.com", "doubleclick.net", "www.google-analytics.com", "googleadservices.com"] {
             if let match = try? RuleEngine.match(name, rules: rules), match.rule.action == .block { return name }
         }
-        return rules.first(where: { $0.action == .block && $0.scope == .domainAndSubdomains })?.domain
+        return rules.first(where: { rule in
+            rule.action == .block && rule.scope == .domainAndSubdomains && (try? RuleEngine.match(rule.domain, rules: rules))?.rule.action == .block
+        })?.domain
     }
     /// Looks for a reason to suggest another saved resolver: the current one failing, with enough lookups to say so, while the network itself was fine.
     /// Other resolvers are probed (one lookup each) only then. `connectionHealthy` says the router and internet were measured good; unknown counts as no.
@@ -930,28 +942,23 @@ extension AppStore {
     }
     /// The addresses the system returns for a name, as an application would get them (getaddrinfo), giving up after ten seconds.
     nonisolated static func systemAddresses(_ host: String) async -> [String] {
-        await withTaskGroup(of: [String].self) { group in
-            group.addTask {
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .utility).async {
-                        var hints = addrinfo(); hints.ai_socktype = SOCK_STREAM
-                        var found: UnsafeMutablePointer<addrinfo>?
-                        guard getaddrinfo(host, "443", &hints, &found) == 0, let first = found else { continuation.resume(returning: []); return }
-                        var out: [String] = []; var cursor: UnsafeMutablePointer<addrinfo>? = first
-                        while let node = cursor {
-                            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                            if getnameinfo(node.pointee.ai_addr, node.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 { out.append(String(cString: buffer)) }
-                            cursor = node.pointee.ai_next
-                        }
-                        freeaddrinfo(first)
-                        continuation.resume(returning: Array(Set(out)))
-                    }
+        // Not a task group: a group waits for every child, and getaddrinfo cannot be cancelled, so the ten seconds would not have limited the wait.
+        await withCheckedContinuation { continuation in
+            let gate = AddressLookupGate(continuation)
+            DispatchQueue.global(qos: .utility).async {
+                var hints = addrinfo(); hints.ai_socktype = SOCK_STREAM
+                var found: UnsafeMutablePointer<addrinfo>?
+                guard getaddrinfo(host, "443", &hints, &found) == 0, let first = found else { gate.finish([]); return }
+                var out: [String] = []; var cursor: UnsafeMutablePointer<addrinfo>? = first
+                while let node = cursor {
+                    var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(node.pointee.ai_addr, node.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 { out.append(String(cString: buffer)) }
+                    cursor = node.pointee.ai_next
                 }
+                freeaddrinfo(first)
+                gate.finish(Array(Set(out)))
             }
-            group.addTask { try? await Task.sleep(for: .seconds(10)); return [] }
-            let first = await group.next() ?? []
-            group.cancelAll()
-            return first
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) { gate.finish([]) }
         }
     }
     /// VPN with an external encrypted resolver (no VayuSetu filter to ask): a normal name must resolve the way applications resolve names,
@@ -1100,7 +1107,7 @@ extension AppStore {
         if !confirmed, plan.owner == .vpn(.ikev2), plan.steps.contains(where: { if case .startVPN = $0 { return true }; return false }) {
             let key = "ikev2-headsup-" + (selectedManualProfile?.uuidString ?? "profile")
             let expectsDNS = requested.dnsEnabled || filtering.configuration.subscriptions.contains { $0.enabled }
-            if expectsDNS && !UserDefaults.standard.bool(forKey: key) {
+            if expectsDNS && !StorageContext.defaults.bool(forKey: key) {
                 let resolver = dnsName.isEmpty ? "your DNS resolver" : dnsName
                 pendingDecision = ProtectionDecision(target: requested,
                     message: "iOS runs IKEv2 itself, so VayuSetu cannot apply \(resolver) or its filter lists on this connection. DNS comes from the VPN server, and ads are only blocked if that server uses a filtering DNS. For local filtering, use a WireGuard profile, or run DNS Only without the VPN. Safari adblocking still works.",
@@ -1158,7 +1165,7 @@ extension AppStore {
     func confirmPendingDecision(remember: Bool = false) {
         guard let decision = pendingDecision else { return }
         pendingDecision = nil
-        if remember, let key = decision.ackKey { UserDefaults.standard.set(true, forKey: key) }
+        if remember, let key = decision.ackKey { StorageContext.defaults.set(true, forKey: key) }
         Task { [self] in protectionNotice = await applySelection(decision.target, confirmed: true) }
     }
     /// Master power. Returns true when the mode selector must be shown (no network mode has been used yet).
@@ -1247,5 +1254,17 @@ extension AppStore {
             notice = "Recovered saved metadata from this app's Keychain. No connection started. Original names may be unavailable."
             filtering.record("Owned Keychain configuration metadata recovered; no connection started")
         } catch { notice = "Saved configuration could not be recovered. Existing credentials were preserved." }
+    }
+}
+
+
+/// Resumes a lookup's continuation exactly once: with the answer, or with nothing when the ten seconds are up first.
+private final class AddressLookupGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<[String], Never>?
+    init(_ continuation: CheckedContinuation<[String], Never>) { self.continuation = continuation }
+    func finish(_ addresses: [String]) {
+        lock.lock(); let pending = continuation; continuation = nil; lock.unlock()
+        pending?.resume(returning: addresses)
     }
 }

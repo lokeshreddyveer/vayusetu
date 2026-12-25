@@ -4,13 +4,76 @@ import VayuSetuCore
 import BackgroundTasks
 
 @main struct VayuSetuApp: App {
-    @StateObject private var store = AppStore()
-    @AppStorage("appearance") private var appearance = "dark"
-    var body: some Scene { WindowGroup { RootView(store: store).preferredColorScheme(appearance == "system" ? nil : appearance == "light" ? .light : .dark).tint(VSDesign.accent) }
+    /// The app's stores are built the first time something asks for them, so a cleanup or fingerprint launch (which never does) opens no store.
+    @MainActor private final class StoreHolder: ObservableObject { lazy var store = AppStore() }
+    @StateObject private var holder = StoreHolder()
+    private var store: AppStore { holder.store }
+    @AppStorage("appearance", store: StorageContext.defaults) private var appearance = "dark"
+    #if DEBUG
+    /// `--store-fingerprint` writes a digest of the installed app's own stores to Documents/store-fingerprint.json and quits. It is compared
+    /// before and after a UI-test run to show the run left the real data alone (scripts/store-fingerprint-compare.py).
+    init() {
+        let arguments = ProcessInfo.processInfo.arguments
+        // A test launch without a valid context would silently use the installed app's real stores, so it does not start at all.
+        if arguments.contains("--ui-testing"), !StorageContext.isActive { NSLog("VayuSetu: --ui-testing needs VAYU_UI_TEST_CONTEXT (8 to 40 of a-z, 0-9, -); refusing to start"); exit(78) }
+        // `--cleanup-test-context` removes the data of the context it is started with; `--cleanup-all-test-contexts` removes every test run's data
+        // (plain launch, no context). Both also remove the test VPN entries, then quit.
+        if arguments.contains("--cleanup-test-context") || arguments.contains("--cleanup-all-test-contexts") {
+            let only = arguments.contains("--cleanup-test-context") ? StorageContext.id : nil
+            guard only != nil || arguments.contains("--cleanup-all-test-contexts") else { exit(0) }
+            Task {
+                var removed = TestDataCleanup.run(id: only)
+                if let all = try? await NETunnelProviderManager.loadAllFromPreferences() {
+                    for item in all {
+                        let tag = ((item.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?[StorageContext.providerKey] as? String)
+                        guard let tag, only == nil || tag == only else { continue }
+                        if (try? await item.removeFromPreferences()) != nil { removed += 1 }
+                    }
+                }
+                NSLog("VayuSetu UI-test cleanup removed %d items", removed)
+                await MainActor.run { NotificationCenter.default.post(name: .vayuCleanupFinished, object: nil) }
+            }
+            return
+        }
+        guard arguments.contains("--store-fingerprint"), !StorageContext.isActive else { return }
+        Task {
+            var vpn: [String] = []
+            if let all = try? await NETunnelProviderManager.loadAllFromPreferences() {
+                for item in all {
+                    let configuration = (item.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
+                    vpn.append("vpn|\(item.localizedDescription ?? "")|\(item.isEnabled)|\(item.isOnDemandEnabled)|\(configuration.keys.sorted().joined(separator: ","))")
+                }
+            }
+            let native = NEVPNManager.shared(); try? await native.loadFromPreferences()
+            vpn.append("native|\(native.localizedDescription ?? "")|\(native.isEnabled)|\(native.isOnDemandEnabled)")
+            let fm = FileManager.default
+            var roots = [fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("VayuSetu", isDirectory: true)]
+            if let group = Bundle.main.object(forInfoDictionaryKey: "VayuAppGroup") as? String, let container = fm.containerURL(forSecurityApplicationGroupIdentifier: group) { roots.append(container) }
+            let report = StoreFingerprint.report(keychainPrefix: "app.vayusetu", roots: roots, defaultsDomain: Bundle.main.bundleIdentifier ?? "", extra: vpn)
+            let out = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("store-fingerprint.json")
+            if let data = try? JSONEncoder().encode(report) { try? data.write(to: out, options: .atomic) }
+            exit(0)
+        }
+    }
+    #endif
+    #if DEBUG
+    @State private var cleanupState = "Cleaning up test data"
+    private static let cleaning = !Set(ProcessInfo.processInfo.arguments).isDisjoint(with: ["--cleanup-test-context", "--cleanup-all-test-contexts", "--store-fingerprint"])
+    #endif
+    var body: some Scene { WindowGroup { content }
         .backgroundTask(.appRefresh(FilterBackgroundRefresh.identifier)) {
             FilterBackgroundRefresh.schedule()
             await store.filtering.backgroundRefresh()
         }
+    }
+    @ViewBuilder private var content: some View {
+        #if DEBUG
+        // A cleanup launch never builds the app's stores, so it cannot create new data while it removes the old.
+        if Self.cleaning { Text(cleanupState).accessibilityIdentifier("cleanup-state").onReceive(NotificationCenter.default.publisher(for: .vayuCleanupFinished)) { _ in cleanupState = "Test data removed" } }
+        else { RootView(store: store).preferredColorScheme(appearance == "system" ? nil : appearance == "light" ? .light : .dark).tint(VSDesign.accent) }
+        #else
+        RootView(store: store).preferredColorScheme(appearance == "system" ? nil : appearance == "light" ? .light : .dark).tint(VSDesign.accent)
+        #endif
     }
 }
 struct RootView: View {
@@ -24,9 +87,9 @@ struct RootView: View {
     }
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("live-activity-enabled") private var liveActivityEnabled = false
+    @AppStorage("live-activity-enabled", store: StorageContext.defaults) private var liveActivityEnabled = false
     @StateObject private var liveActivity = ConnectionActivityController()
     /// What is on right now, from what iOS and the tunnel confirm: a VPN, DNS-only mode, and Safari adblocking.
     private var activitySnapshot: ActivitySnapshot {
@@ -34,7 +97,7 @@ struct RootView: View {
         return ActivitySnapshot(vpn: up && !tunnel.localDNSRunning, dnsOnly: up && tunnel.localDNSRunning, adblock: store.adblockPill == .active)
     }
     @State private var tab = 0
-    @AppStorage("onboarding-complete") private var onboarded = false
+    @AppStorage("onboarding-complete", store: StorageContext.defaults) private var onboarded = false
     @State private var onboarding = false
     init(store: AppStore) {
         self.store = store; tunnel = store.tunnel
@@ -53,7 +116,17 @@ struct RootView: View {
         }.onChange(of: tunnel.statsSampleRevision) { _, _ in store.filtering.ingest(tunnel.stats?.dnsCounters) }.environment(\.openDNSTab, RouteAction({ tab = 2 })).environment(\.openAdblockTab, RouteAction({ tab = 3 })).environment(\.openProfilesTab, RouteAction({ tab = 1 })).vsAlert(isPresented: Binding(get: { !store.notice.isEmpty }, set: { if !$0 { store.notice = "" } }), tone: .info, icon: "bell.badge.fill", title: "VayuSetu", message: store.notice, then: { store.notice = "" })
         .sensoryFeedback(.selection, trigger: tab)
         .onChange(of: "\(store.vpnPill)-\(store.dnsPill)-\(store.adblockPill)-\(store.connectionName ?? "")") { _, _ in store.publishWidgetStatus(); liveActivity.observe(activitySnapshot, enabled: liveActivityEnabled, canStart: scenePhase == .active) }
-        .task { ProtectionActionInbox.handler = { action in Task { await store.perform(action) } } }
+        .task {
+            // A Shortcut or Control Center button can start the app cold. Until the tunnel state has loaded the app looks "everything off", so "turn off" would be skipped as no change.
+            ProtectionActionInbox.handler = { action in
+                Task {
+                    if TunnelController.available { for _ in 0..<100 { if tunnel.ready || Task.isCancelled { break }; try? await Task.sleep(for: .milliseconds(100)) } }
+                    // Acting on a state that never loaded would decide "off" or "no change" from an empty picture, so the request is dropped and recorded.
+                    if TunnelController.available, !tunnel.ready { tunnel.record("Shortcut request skipped: the saved tunnel state did not load in time", severity: .error, category: "protection"); return }
+                    await store.perform(action)
+                }
+            }
+        }
         .sheet(isPresented: $onboarding) { NavigationStack { VSOnboardingScreen(store: store) }.vsDialogHost().vsSheetChrome() }
         #if DEBUG
         // `--ui-screen <name>` opens one screen on its own, so every screen can be looked at without tapping through the app.
@@ -174,6 +247,7 @@ struct RootView: View {
         .task {
             if Self.launchedForUITesting { return }
             await store.filtering.enableDefaultListsOnFirstRun()
+            store.filtering.republishDNSRulesIfFormatIsOlder()
         }
         .task {
             if Self.launchedForUITesting { return }
@@ -208,7 +282,7 @@ struct RootView: View {
             let results = await (v4, v6, identity)
             for result in [results.0, results.1] {
                 let family = result.family.rawValue
-                let expected = UserDefaults.standard.string(forKey: "expected-exit-" + profile.uuidString + "-" + String(family)) ?? ""
+                let expected = StorageContext.defaults.string(forKey: "expected-exit-" + profile.uuidString + "-" + String(family)) ?? ""
                 lines += ["IPv" + String(family) + ": " + (result.address ?? result.failure?.kind.rawValue ?? "Inconclusive"),
                     "Expected exit: " + ExitComparison.evaluate(observed: result.address, expected: expected, family: family).rawValue, result.detail]
             }
@@ -325,4 +399,8 @@ enum DebugScreens {
         }
     }
 }
+#endif
+
+#if DEBUG
+extension Notification.Name { static let vayuCleanupFinished = Notification.Name("app.vayusetu.cleanup-finished") }
 #endif

@@ -55,6 +55,8 @@ struct VSProtectionGrid: View {
     @ObservedObject var filtering: FilteringController
     @ObservedObject var systemDNS: SystemDNSController
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openDNSTab) private var openDNSTab
+    @Environment(\.openAdblockTab) private var openAdblockTab
     init(store: AppStore, tunnel: TunnelController) { self.store = store; self.tunnel = tunnel; filtering = store.filtering; systemDNS = store.systemDNS }
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
@@ -63,17 +65,31 @@ struct VSProtectionGrid: View {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                     ForEach(ProtectionSubsystem.allCases, id: \.self) { subsystem in
                         let snapshot = store.protection(subsystem, now: context.date)
-                        NavigationLink { detail(subsystem) } label: {
-                            tile(subsystem, snapshot: snapshot)
-                        }.buttonStyle(VSPlainButtonStyle())
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel(title(subsystem) + ", " + snapshot.label)
-                            .accessibilityHint("Opens " + title(subsystem) + " details. " + snapshot.reason)
-                            .accessibilityIdentifier("HomeProtection-" + subsystem.rawValue)
+                        tileLink(subsystem, snapshot: snapshot)
                     }
                 }
             }
         }
+    }
+    // DNS and Adblock live on their own tabs: go there directly instead of pushing a copy onto Home's stack, which would stay behind.
+    @ViewBuilder private func tileLink(_ subsystem: ProtectionSubsystem, snapshot: ProtectionSnapshot) -> some View {
+        let label = title(subsystem) + ", " + snapshot.label
+        let hint = "Opens " + title(subsystem) + " details. " + snapshot.reason
+        let identifier = "HomeProtection-" + subsystem.rawValue
+        Group {
+            if subsystem == .dns, let openDNSTab {
+                Button { openDNSTab() } label: { tile(subsystem, snapshot: snapshot) }
+            } else if subsystem == .adblock, let openAdblockTab {
+                Button { openAdblockTab() } label: { tile(subsystem, snapshot: snapshot) }
+            } else {
+                NavigationLink { detail(subsystem) } label: { tile(subsystem, snapshot: snapshot) }
+            }
+        }
+        .buttonStyle(VSPlainButtonStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+        .accessibilityHint(hint)
+        .accessibilityIdentifier(identifier)
     }
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: dynamicTypeSize >= .xLarge ? 2 : 4)
@@ -157,7 +173,7 @@ struct VSAdblockScreen: View {
     }
     @State private var testing = false
     private func tone(_ label: String) -> Color { label == "Active" ? .green : label == "Off" || label == "Not verified" ? .secondary : .orange }
-    private var siteExceptionCount: Int { filtering.configuration.rules.filter { $0.source == FilteringController.siteExceptionSource }.count }
+    private var siteExceptionCount: Int { filtering.configuration.rules.filter(\.isSiteException).count }
     private func linkRow(_ icon: String, _ title: String, _ subtitle: String = "", value: String = "", chevron: Bool = true) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 17)).foregroundStyle(.secondary).frame(width: 28)
@@ -366,7 +382,7 @@ struct VSRuleEditor: View {
             if let rule { VSFormSection { Button("Delete Rule", role: .destructive) { Task { await filtering.removeRule(rule.id); dismiss() } }.disabled(filtering.busy) } }
         }.formStyle(.grouped).vsFormLook().buttonStyle(VSDefaultButtonStyle()).scrollIndicators(.hidden).vsHeader(rule == nil ? "New Rule" : "Edit Rule").vsEditor().toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.vsTapHaptic() }
-            ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await filtering.upsertRule(id: rule?.id, domain: domain, action: action, scope: scope, enabled: enabled); if filtering.configuration.rules.contains(where: { $0.domain == (try? FilterDomain.normalize(domain)) && $0.action == action && $0.scope == scope && $0.enabled == enabled }) { dismiss() } } }.vsTapHaptic().disabled(domain.isEmpty || filtering.busy) }
+            ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await filtering.upsertRule(id: rule?.id, domain: domain, action: action, scope: scope, enabled: enabled, source: rule?.source ?? "User"); if filtering.configuration.rules.contains(where: { $0.domain == (try? FilterDomain.normalize(domain)) && $0.action == action && $0.scope == scope && $0.enabled == enabled }) { dismiss() } } }.vsTapHaptic().disabled(domain.isEmpty || filtering.busy) }
         }
     }
 }
@@ -477,8 +493,8 @@ struct VSActivityChart: View {
 struct VSActivityPeriodButton: View {
     @Binding var period: ActivityPeriod
     @State private var choosing = false
-    @AppStorage(ActivityPeriodStore.customStartKey) private var customStart = Date().addingTimeInterval(-6 * 86400).timeIntervalSince1970
-    @AppStorage(ActivityPeriodStore.customEndKey) private var customEnd = Date().timeIntervalSince1970
+    @AppStorage(ActivityPeriodStore.customStartKey, store: StorageContext.defaults) private var customStart = Date().addingTimeInterval(-6 * 86400).timeIntervalSince1970
+    @AppStorage(ActivityPeriodStore.customEndKey, store: StorageContext.defaults) private var customEnd = Date().timeIntervalSince1970
     private var pill: some View {
         HStack(spacing: 4) { Text(period.title).font(.footnote.weight(.medium)); Image(systemName: "chevron.up.chevron.down").font(.caption2) }
             .padding(.horizontal, 10).frame(minHeight: 32).background(VSDesign.surface, in: Capsule()).overlay(Capsule().stroke(VSDesign.separator, lineWidth: 1))
@@ -533,7 +549,7 @@ struct VSActivityPeriodButton: View {
 /// Compact Activity block for Home: header with period, chart, and three figures. Scope is DNS filtering only.
 struct VSHomeActivity: View {
     @ObservedObject var filtering: FilteringController
-    @AppStorage(ActivityPeriodStore.key) private var periodRaw = ActivityPeriod.day.rawValue
+    @AppStorage(ActivityPeriodStore.key, store: StorageContext.defaults) private var periodRaw = ActivityPeriod.day.rawValue
     private var period: Binding<ActivityPeriod> { Binding(get: { ActivityPeriod(rawValue: periodRaw) ?? .day }, set: { periodRaw = $0.rawValue }) }
     var body: some View {
         let series = filtering.activitySeries(period.wrappedValue)
@@ -614,7 +630,7 @@ private let generalFeatures: [FilteringFeature] = [
 struct VSFilteringSettingsScreen: View {
     @ObservedObject var filtering: FilteringController
     private enum Section: String, CaseIterable, Identifiable { case general = "General", regional = "Regional", advanced = "Advanced", custom = "Custom"; var id: String { rawValue } }
-    @AppStorage("filtering.settings.section") private var sectionRaw = Section.general.rawValue
+    @AppStorage("filtering.settings.section", store: StorageContext.defaults) private var sectionRaw = Section.general.rawValue
     @State private var adding = false
     @State private var importing = false
     @State private var confirmBlock: SafariRuleCompiler.ResourceBlock?
@@ -825,7 +841,7 @@ struct VSWebsiteExceptionsScreen: View {
     @ObservedObject var filtering: FilteringController
     @State private var host = ""
     @State private var error = ""
-    private var exceptions: [FilterRule] { filtering.configuration.rules.filter { $0.source == FilteringController.siteExceptionSource } }
+    private var exceptions: [FilterRule] { filtering.configuration.rules.filter(\.isSiteException) }
     private func add() {
         let typed = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let name = URL(string: typed.contains("://") ? typed : "https://" + typed)?.host ?? typed
@@ -860,7 +876,7 @@ struct VSWebsiteExceptionsScreen: View {
                                 Text(rule.enabled == false ? "Blocking is back on for this site" : "Blocking is off for this site").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
-                            Toggle("", isOn: Binding(get: { rule.enabled != false }, set: { on in Task { await filtering.upsertRule(id: rule.id, domain: rule.domain, action: .allow, scope: rule.scope, enabled: on, source: FilteringController.siteExceptionSource) } })).labelsHidden().disabled(filtering.busy)
+                            Toggle("Allow \(rule.domain)", isOn: Binding(get: { rule.enabled != false }, set: { on in Task { await filtering.upsertRule(id: rule.id, domain: rule.domain, action: .allow, scope: rule.scope, enabled: on, source: FilteringController.siteExceptionSource) } })).labelsHidden().disabled(filtering.busy)
                             Button { Task { await filtering.removeRule(rule.id) } } label: { Image(systemName: "trash").font(.system(size: 16)).foregroundStyle(.red).frame(width: 36, height: 44) }.buttonStyle(VSPlainButtonStyle()).disabled(filtering.busy).accessibilityLabel("Delete \(rule.domain)")
                         }.frame(minHeight: 52)
                     }
@@ -924,7 +940,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
         guard !running else { return }
         dnsMatcher = dnsFiltering ? filtering.dnsRuleSnapshot() : nil
         running = true; progress = 0; verdicts = [:]; message = ""
-        defer { running = false }
+        defer { if Task.isCancelled { verdicts = [:]; message = "The test was stopped before it finished." }; running = false }
         let lists = await filtering.compiledRuleListsForTest()
         rulesInTest = lists.count
         let with = makeView(lists), without = makeView([])
@@ -944,27 +960,30 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
         }
         // Step 1: which hosts answer with no rules at all. The answer is kept for six hours so every mode is scored on the same hosts;
         // otherwise a handful of slow hosts, different each run, would change the total and the percentage.
-        struct Baseline: Codable { var time: Date; var dns: Bool; var total: Int; var hosts: [String] }
+        struct Baseline: Codable { var time: Date; var dns: Bool; var total: Int; var hosts: [String]; var dnsBlocked: [String]? }
         let key = "adblocktest.baseline.v2"
         var reachable = Set<String>()
         var dnsBlocked = Set<String>()
         if let matcher = dnsMatcher { for target in testTargets where matcher.decide(target.host) == .block { dnsBlocked.insert(target.host) } }
-        if let saved = UserDefaults.standard.data(forKey: key), let base = try? JSONDecoder().decode(Baseline.self, from: saved),
-           Date().timeIntervalSince(base.time) < 6 * 3600, base.dns == (dnsMatcher != nil), base.total == testTargets.count { reachable = Set(base.hosts) }
+        if let saved = StorageContext.defaults.data(forKey: key), let base = try? JSONDecoder().decode(Baseline.self, from: saved),
+           Date().timeIntervalSince(base.time) < 6 * 3600, base.dns == (dnsMatcher != nil), base.total == testTargets.count, Set(base.dnsBlocked ?? ["?"]) == dnsBlocked { reachable = Set(base.hosts) }
         else {
             let toProbe = testTargets.map(\.host).filter { !dnsBlocked.contains($0) }
             let batches = stride(from: 0, to: toProbe.count, by: 160).map { Array(toProbe[$0..<min($0 + 160, toProbe.count)]) }
             for (position, batch) in batches.enumerated() {
+                if Task.isCancelled { await filtering.removeTestRuleLists(); return }
                 let answers = await states(batch, in: without)
                 for (host, answer) in answers where answer == "allowed" { reachable.insert(host) }
                 progress = 0.5 * Double(position + 1) / Double(batches.count)
             }
-            if let data = try? JSONEncoder().encode(Baseline(time: Date(), dns: dnsMatcher != nil, total: testTargets.count, hosts: Array(reachable))) { UserDefaults.standard.set(data, forKey: key) }
+            if Task.isCancelled { await filtering.removeTestRuleLists(); return }          // an interrupted baseline must not be saved and reused
+            if let data = try? JSONEncoder().encode(Baseline(time: Date(), dns: dnsMatcher != nil, total: testTargets.count, hosts: Array(reachable), dnsBlocked: Array(dnsBlocked))) { StorageContext.defaults.set(data, forKey: key) }
         }
         // Step 2: the same hosts with the user's rules loaded.
         let probeNow = testTargets.filter { reachable.contains($0.host) }
         let rounds = stride(from: 0, to: probeNow.count, by: 160).map { Array(probeNow[$0..<min($0 + 160, probeNow.count)]) }
         for (position, round) in rounds.enumerated() {
+            if Task.isCancelled { await filtering.removeTestRuleLists(); return }
             var answers = await states(round.map(\.host), in: with)
             let slow = round.map(\.host).filter { answers[$0] == "timeout" || answers[$0] == nil }
             if !slow.isEmpty { for (host, answer) in await states(slow, in: with) { answers[host] = answer } }      // one retry for hosts that were only slow
@@ -977,6 +996,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
             }
             progress = 0.5 + 0.5 * Double(position + 1) / Double(max(rounds.count, 1))
         }
+        if Task.isCancelled { await filtering.removeTestRuleLists(); return }                // nor a half-scored run stored
         for target in testTargets where verdicts[target.id] == nil { verdicts[target.id] = dnsBlocked.contains(target.host) ? .blockedOther : .unreachable }
         progress = 1
         await filtering.removeTestRuleLists()
@@ -990,6 +1010,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
     }
     private func makeView(_ lists: [WKContentRuleList]) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()      // a test that contacts tracker hosts must not keep their cookies
         for list in lists { config.userContentController.add(list) }
         return WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
     }
@@ -1009,7 +1030,7 @@ private let testTargets: [TestTarget] = AdblockTestData.groups.flatMap { group i
             if let typed = result as? [String: String] { return typed }
             if let loose = result as? [String: Any] { return loose.compactMapValues { $0 as? String } }
             lastError = "The test page returned no result."
-        } catch { lastError = error.localizedDescription }
+        } catch { if !Task.isCancelled { lastError = error.localizedDescription } }
         return [:]
     }
 }
@@ -1032,7 +1053,7 @@ struct VSAdblockTestScreen: View {
     @ObservedObject var store: AppStore
     /// Whether VayuSetu DNS filtering is running, recorded with each result because it changes what the test measures.
     private var dnsOn: Bool { store.dnsPill != .off }
-    @AppStorage("adblocktest.autorun") private var autorun = true
+    @AppStorage("adblocktest.autorun", store: StorageContext.defaults) private var autorun = true
     @StateObject private var runner = AdblockTestRunner()
     @State private var showMissed = false
     private var categories: [String] { ["Ads", "Trackers", "Analytics", "Telemetry", "Device telemetry", "Ad scripts"] }
@@ -1041,7 +1062,8 @@ struct VSAdblockTestScreen: View {
         let verdicts = items.compactMap { runner.verdicts[$0.id] }.filter { $0 != .unreachable }
         return (verdicts.filter { $0 == .blockedByRules || $0 == .blockedOther }.count, verdicts.count)
     }
-    private func runTest() { Task { await runner.run(filtering: filtering, dnsFiltering: dnsOn, mode: VSFilterModePicker.name(filtering.configuration)) } }
+    @State private var runTask: Task<Void, Never>?
+    private func runTest() { guard !runner.running else { return }; runTask = Task { await runner.run(filtering: filtering, dnsFiltering: dnsOn, mode: VSFilterModePicker.name(filtering.configuration)) } }
     private var tint: Color { runner.percent >= 80 ? .green : runner.percent >= 50 ? .orange : .red }
     var body: some View {
         ScrollView {
@@ -1117,7 +1139,7 @@ struct VSAdblockTestScreen: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).vsCard()
                 TestHost(view: runner.container).frame(width: 1, height: 1).opacity(0.01).accessibilityHidden(true)
             }.padding(.horizontal, 16).padding(.bottom, 110)
-        }.vsHeader("Adblock Test", "Real ad, tracker and analytics requests, with and without your rules.").scrollIndicators(.hidden).background(VSDesign.background).vsInlineTitle().task { filtering.loadTestHistory() }
+        }.onDisappear { runTask?.cancel() }.vsHeader("Adblock Test", "Real ad, tracker and analytics requests, with and without your rules.").scrollIndicators(.hidden).background(VSDesign.background).vsInlineTitle().task { filtering.loadTestHistory() }
     }
     @State private var openRun: UUID?
     @State private var showAllRuns = false
@@ -1152,7 +1174,7 @@ struct VSAdblockTestScreen: View {
 /// DNS activity: requests and blocks that VayuSetu DNS filtering observed. Lives on the DNS tab because only DNS filtering can count them.
 struct VSActivityDashboard: View {
     @ObservedObject var filtering: FilteringController
-    @AppStorage(ActivityPeriodStore.key) private var periodRaw = ActivityPeriod.day.rawValue
+    @AppStorage(ActivityPeriodStore.key, store: StorageContext.defaults) private var periodRaw = ActivityPeriod.day.rawValue
     @State private var info: String?
     private var config: FilterConfiguration { filtering.configuration }
     private var periodBinding: Binding<ActivityPeriod> { Binding(get: { ActivityPeriod(rawValue: periodRaw) ?? .day }, set: { periodRaw = $0.rawValue }) }
@@ -1160,7 +1182,7 @@ struct VSActivityDashboard: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(title).font(.caption).foregroundStyle(.secondary)
-                Button { info = explanation } label: { Image(systemName: "info.circle").font(.caption).foregroundStyle(.tertiary).frame(width: 28, height: 28).contentShape(Rectangle()) }.buttonStyle(VSPlainButtonStyle()).accessibilityLabel("About \(title)")
+                Button { info = explanation } label: { Image(systemName: "info.circle").font(.caption).foregroundStyle(.tertiary).frame(width: 44, height: 44).contentShape(Rectangle()) }.buttonStyle(VSPlainButtonStyle()).padding(.vertical, -8).accessibilityLabel("About \(title)")
             }
             Text(value).font(.system(size: 22, weight: .semibold)).monospacedDigit().foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.6)
         }.frame(maxWidth: .infinity, alignment: .leading)

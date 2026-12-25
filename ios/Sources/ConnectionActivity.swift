@@ -44,6 +44,7 @@ struct ActivitySnapshot: Equatable {
     }
 
     private func present(_ state: State) async {
+        guard !StorageContext.isActive else { return }          // a UI-test run must not start or change a real Live Activity
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(30))
         if let activity = Activity<ConnectionActivityAttributes>.activities.first {
             await activity.update(content, alertConfiguration: AlertConfiguration(title: LocalizedStringResource(stringLiteral: state.title), body: LocalizedStringResource(stringLiteral: state.detail), sound: .default))
@@ -57,5 +58,8 @@ struct ActivitySnapshot: Equatable {
         if !pending.isEmpty { startShowing(); return }
         end()
     }
-    private func end() { for activity in Activity<ConnectionActivityAttributes>.activities { Task { await activity.end(nil, dismissalPolicy: .immediate) } } }
+    private func end() {
+        guard !StorageContext.isActive else { return }          // a UI-test run must not end a real Live Activity either
+        for activity in Activity<ConnectionActivityAttributes>.activities { Task { await activity.end(nil, dismissalPolicy: .immediate) } }
+    }
 }

@@ -29,7 +29,8 @@ public enum VayuSetuDNS {
     public static let id = UUID(uuidString: "5A7E5E70-0000-4000-8000-0000000000D5")!
     public static let name = "VayuSetu DNS"
     public static let upstreamEndpoint = "https://dns.quad9.net/dns-query"
-    public static let bootstrapAddresses = ["9.9.9.9", "149.112.112.112"]
+    /// IPv4 first, then Quad9's IPv6 addresses: on an IPv6-only network (NAT64) a raw IPv4 address cannot be dialed, so those lookups would all fail.
+    public static let bootstrapAddresses = ["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"]
     /// Lists enabled for this provider when none is enabled yet.
     public static let starterListURL = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
 }

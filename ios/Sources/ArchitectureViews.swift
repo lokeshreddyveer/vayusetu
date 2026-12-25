@@ -10,7 +10,7 @@ import NetworkExtension
 struct VSConnectionDetailsScreen: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     private var profile: SavedProfile? { store.profiles.first(where: { $0.id == tunnel.configuredProfile }) ?? store.active }
     private var counters: TunnelCounterSample? { tunnel.observedCounters() }
     private var isWireGuard: Bool { tunnel.protocolName == "WireGuard" }
@@ -167,8 +167,8 @@ private struct HomeActivitySummary: Identifiable {
 struct VSPrivacyLockScreen: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
-    @AppStorage("privacy-lock-relaxed") private var relaxed = false
+    @StateObject private var network = NetworkDiagnostics.shared
+    @AppStorage("privacy-lock-relaxed", store: StorageContext.defaults) private var relaxed = false
     @State private var relaxing = false
     @State private var restoring = false
     @State private var trusted = TrustedNetworks.saved
@@ -198,13 +198,13 @@ struct VSPrivacyLockScreen: View {
                 #endif
                 Toggle("Require dual-stack WireGuard profile", isOn: $store.requireNativeIPv6).disabled(tunnel.running || tunnel.busy)
                 Text("Requires an IPv6 tunnel address and IPv6 default route in the profile. This does not require IPv6 from your Wi-Fi or cellular network, or prove IPv6 leak prevention. IKEv2 cannot connect with this requirement enabled.").font(.caption).foregroundStyle(.secondary)
-                Toggle("Allow local network", isOn: Binding(get: { !store.strictRouting && tunnel.allowLAN }, set: { tunnel.allowLAN = $0; UserDefaults.standard.set($0, forKey: "allow-lan") })).disabled(tunnel.running || tunnel.busy || store.strictRouting)
+                Toggle("Allow local network", isOn: Binding(get: { !store.strictRouting && tunnel.allowLAN }, set: { tunnel.allowLAN = $0; StorageContext.defaults.set($0, forKey: "allow-lan") })).disabled(tunnel.running || tunnel.busy || store.strictRouting)
                 #if os(macOS)
                 Text("WireGuard starts only when VayuSetu requests it. System on-demand starts are unavailable because they cannot receive credentials securely.").font(.caption).foregroundStyle(.secondary)
                 #else
                 Toggle("Connect on demand", isOn: Binding(get: { store.strictRouting || store.onDemand }, set: { store.onDemand = $0 })).disabled(tunnel.running || tunnel.busy || store.strictRouting)
                 #endif
-                Toggle("Automatic reconnect", isOn: Binding(get: { tunnel.autoReconnect }, set: { tunnel.autoReconnect = $0; UserDefaults.standard.set($0, forKey: "auto-reconnect") }))
+                Toggle("Automatic reconnect", isOn: Binding(get: { tunnel.autoReconnect }, set: { tunnel.autoReconnect = $0; StorageContext.defaults.set($0, forKey: "auto-reconnect") }))
             } header: { Text("Routing policy") } footer: {
                 #if os(macOS)
                 Text("Strict routing applies while connected. App-controlled reconnect needs VayuSetu running; traffic may use the ordinary network after a disconnect. Changes apply on the next connection.")
@@ -356,7 +356,7 @@ struct VSActivityScreen: View {
     }
 }
 struct VSAppearanceScreen: View {
-    @AppStorage("appearance") private var appearance = "dark"
+    @AppStorage("appearance", store: StorageContext.defaults) private var appearance = "dark"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View { VSCardList { VSSection("Theme") { Picker("Theme", selection: $appearance) { Text("Dark").tag("dark"); Text("Light").tag("light"); Text("System").tag("system") }.pickerStyle(.segmented).labelsHidden() }; VSSection("Accessibility") { VSRow(title: "Reduce Motion", value: reduceMotion ? "System setting enabled" : "System setting disabled"); Text("Text follows Dynamic Type. Icons include status labels and VoiceOver descriptions; color alone is never the protection signal.").font(.footnote).foregroundStyle(.secondary) } }.vsList().vsHeader("Appearance") }
 }
@@ -367,7 +367,7 @@ struct VSNotificationsScreen: View {
 struct VSOnboardingScreen: View {
     @ObservedObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("onboarding-complete") private var completed = false
+    @AppStorage("onboarding-complete", store: StorageContext.defaults) private var completed = false
     var body: some View {
         VSCardList {
             VSSection { VStack(alignment: .leading, spacing: 12) { VSPrivacyGlyph(subsystem: .vpn).foregroundStyle(VSDesign.accent); Text("Welcome to VayuSetu").font(.title2.weight(.semibold)); Text("Your VPN profiles, encrypted DNS and Safari rules, in one native control center.").foregroundStyle(.secondary) }.padding(.vertical, 12) }

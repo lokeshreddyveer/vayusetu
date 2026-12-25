@@ -5,8 +5,11 @@ import subprocess
 
 output = Path('build/symbols')
 output.mkdir(parents=True, exist_ok=True)
-for executable, bundle in [('VayuSetuVPN', 'VayuSetu.app'), ('VayuSetuTunnel', 'app.vayusetu.macos.tunnel.systemextension')]:
-    sources = [Path(f'build/vpn-{arch}/{executable}.dSYM') for arch in ('arm64', 'x86_64')]
+for executable, bundle, folder in [('VayuSetuVPN', 'VayuSetu.app', 'vpn'), ('VayuSetuTunnel', 'app.vayusetu.macos.tunnel.systemextension', 'vpn'),
+                                   ('VayuSetuFilter', 'app.vayusetu.macos.filter.systemextension', 'filter')]:
+    sources = [Path(f'build/{folder}-{arch}/{executable}.dSYM') for arch in ('arm64', 'x86_64')]
+    if not all(source.exists() for source in sources):
+        continue   # the network filter is only built for the Developer ID disk image
     destination = output / (bundle + '.dSYM')
     if destination.exists():
         shutil.rmtree(destination)

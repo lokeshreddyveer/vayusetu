@@ -31,7 +31,7 @@ cp Resources/Install-VPN-Signed.txt 'build/release/DMG/Read Me.txt'
 version=$(python3 -c 'import plistlib; print(plistlib.load(open("build/release/VayuSetu.app/Contents/Info.plist","rb"))["CFBundleShortVersionString"])')
 build=$(python3 -c 'import plistlib; print(plistlib.load(open("build/release/VayuSetu.app/Contents/Info.plist","rb"))["CFBundleVersion"])')
 dmg="dist/release/VayuSetu-$version-$build-auto-signed-macOS.dmg"
-hdiutil create -volname 'VayuSetu' -srcfolder build/release/DMG -format UDZO -ov "$dmg"
+hdiutil create -volname 'VayuSetu' -srcfolder build/release/DMG -format ULMO -ov "$dmg"
 codesign --force --timestamp --sign "$VAYU_SIGN_IDENTITY" "$dmg"
 hdiutil verify "$dmg"
 shasum -a 256 "$dmg" > "$dmg.sha256"

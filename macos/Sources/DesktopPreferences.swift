@@ -52,7 +52,7 @@ struct MenuControls: View {
             let blocked = minute.filter { $0.verdict == .block }.count
             let received = minute.reduce(Int64(0)) { $0 + ($1.bytesIn ?? 0) }
             let sent = minute.reduce(Int64(0)) { $0 + ($1.bytesOut ?? 0) }
-            Label("Speed · ↓ (Self.rate(received / 60)) · ↑ (Self.rate(sent / 60))", systemImage: "arrow.up.arrow.down.circle")
+            Label("Speed · ↓ \(Self.rate(received / 60)) · ↑ \(Self.rate(sent / 60))", systemImage: "arrow.up.arrow.down.circle")
             Text("Network filter · \(filter.settings.mode.title) · \(minute.count - blocked) allowed, \(blocked) blocked in the last minute")
             if !filter.pending.isEmpty { Button("\(filter.pending.count) connection\(filter.pending.count == 1 ? "" : "s") waiting for you…") { openWindow(id: "main"); NSApplication.shared.activate(ignoringOtherApps: true) } }
             ForEach(Array(filter.flows.filter { $0.verdict == .block }.suffix(5).reversed()), id: \.id) { flow in
@@ -75,7 +75,7 @@ struct MenuControls: View {
         let value = Double(max(0, bytesPerSecond))
         if value >= 1_000_000 { return String(format: "%.1f MB/s", value / 1_000_000) }
         if value >= 1_000 { return String(format: "%.1f KB/s", value / 1_000) }
-        return "(Int(value)) B/s"
+        return "\(Int(value)) B/s"
     }
 }
 

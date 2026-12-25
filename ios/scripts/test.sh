@@ -8,6 +8,20 @@ xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache 
 build/core-tests
 xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache Sources/Core.swift Sources/DNSOverTLS.swift Sources/Secrets.swift Sources/RoutePolicy.swift Tests/RouteTests.swift -o build/route-tests -framework Security -framework NetworkExtension
 build/route-tests
+for config in DEBUG RELEASE; do
+    xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache $( [ "$config" = DEBUG ] && echo "-D DEBUG" ) -parse-as-library Sources/Core.swift Sources/DNSOverTLS.swift Sources/Secrets.swift Tests/StorageContextTests.swift -o "build/storage-context-tests-$config" -framework Security
+    "build/storage-context-tests-$config"
+done
+# A release binary must not carry the test switches at all: build just the app sources, without DEBUG, and read its strings
+printf '@main enum Probe { static func main() { print(Vault.service, StorageContext.directory("x"), StorageContext.defaults) } }\n' > build/storage-probe.swift
+xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache -parse-as-library Sources/Core.swift Sources/DNSOverTLS.swift Sources/Secrets.swift build/storage-probe.swift -o build/storage-probe-release -framework Security
+# Written to files first: a pipe into `grep -q` ends early under pipefail and would read as "no match". Swift keeps literals of 15 bytes or
+# fewer inline, so strings can only see the long ones; the symbol names of the test-only types are checked as well.
+strings build/storage-probe-release > build/storage-probe-strings.txt
+nm -a build/storage-probe-release > build/storage-probe-symbols.txt 2>/dev/null || true
+if grep -E -q 'uitest|UITest|VAYU_UI_TEST_CONTEXT|--ui-testing' build/storage-probe-strings.txt; then echo "release build still contains UI-test strings" >&2; exit 1; fi
+if grep -E -q 'TestDataCleanup|StoreFingerprint' build/storage-probe-symbols.txt; then echo "release build still contains the test-only types" >&2; exit 1; fi
+bash scripts/check-storage-isolation.sh
 base=Vendor/wireguard-apple/Sources
 for file in key x25519; do xcrun clang -isysroot "$SDK" -I "$base/WireGuardKitC" -c "$base/WireGuardKitC/$file.c" -o "build/$file.o"; done
 models=()
@@ -24,7 +38,7 @@ build/runtime-tests
 xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache Sources/Core.swift Sources/DNSOverTLS.swift Sources/Secrets.swift Sources/RoutePolicy.swift Sources/Backup.swift Sources/PublicIPProbe.swift Sources/NetworkDiagnostics.swift Tests/FeatureTests.swift -o build/feature-tests -framework CryptoKit -framework Security -framework Network -framework NetworkExtension
 build/feature-tests
 
-xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache Sources/Core.swift Sources/DNSOverTLS.swift Sources/PublicIPProbe.swift Sources/NetworkDiagnostics.swift Sources/ConnectionVerification.swift Sources/FilteringDiagnostics.swift Tests/VerificationTests.swift -o build/verification-tests -framework Network
+xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache Sources/Core.swift Sources/DNSOverTLS.swift Sources/PublicIPProbe.swift Sources/Secrets.swift Sources/NetworkDiagnostics.swift Sources/ConnectionVerification.swift Sources/FilteringDiagnostics.swift Tests/VerificationTests.swift -o build/verification-tests -framework Network
 build/verification-tests
 
 xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache Sources/Core.swift Sources/DNSOverTLS.swift Sources/PublicIPProbe.swift Tests/IPProbeTests.swift -o build/ip-probe-tests -framework Network
@@ -48,9 +62,13 @@ xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache 
 build/filter-catalog-tests
 xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache ../Packages/VayuSetuCore/Sources/VayuSetuCore/ActivityModel.swift Tests/ActivityTests.swift -o build/activity-tests
 build/activity-tests
-xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache ../Packages/VayuSetuCore/Sources/VayuSetuCore/Filtering.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/ABPContentParser.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/PublicSuffixData.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/FilterCatalog.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/SafariPlanner.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/SafariRankBoost.swift Tests/SafariPlannerTests.swift -o build/safari-planner-tests
+xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache ../Packages/VayuSetuCore/Sources/VayuSetuCore/Filtering.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/ABPContentParser.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/PublicSuffixData.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/FilterCatalog.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/SafariPlanner.swift Tests/SafariPlannerTests.swift -o build/safari-planner-tests
 build/safari-planner-tests
 xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache ../Packages/VayuSetuCore/Sources/VayuSetuCore/ABPContentParser.swift Tests/ContentParserTests.swift -o build/content-parser-tests
 build/content-parser-tests
 xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache ../Packages/VayuSetuCore/Sources/VayuSetuCore/FilterHealth.swift Tests/FilterHealthTests.swift -o build/filter-health-tests
 build/filter-health-tests
+xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache -parse-as-library Sources/Core.swift Sources/DNSOverTLS.swift Sources/Secrets.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/Filtering.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/ABPContentParser.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/PublicSuffixData.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/FilterCatalog.swift ../Packages/VayuSetuCore/Sources/VayuSetuCore/SafariPlanner.swift Tests/PrecedenceTests.swift -o build/precedence-tests
+build/precedence-tests Tests/Fixtures/precedence.json
+xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache -parse-as-library ../Extensions/LiveActivity/ProtectionShared.swift ../Extensions/SafariContentBlocker/ContentBlockerRequestHandler.swift Tests/ExtensionLogicTests.swift -o build/extension-logic-tests
+build/extension-logic-tests

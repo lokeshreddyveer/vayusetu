@@ -274,7 +274,7 @@ struct VSNavLink<Destination: View, Label: View>: View {
                 label.foregroundStyle(.primary)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }.contentShape(Rectangle())
+            }.frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(VSPlainButtonStyle())
     }
 }

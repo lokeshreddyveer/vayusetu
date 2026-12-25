@@ -13,6 +13,8 @@ for arch in arm64 x86_64; do
         Filter/Main.swift Filter/FilterProvider.swift Sources/FilterModel.swift -o "build/filter-$arch/VayuSetuFilter" -framework NetworkExtension -framework Network -framework Security
 done
 xcrun lipo -create build/filter-arm64/VayuSetuFilter build/filter-x86_64/VayuSetuFilter -output "$ext/Contents/MacOS/VayuSetuFilter"
+bash scripts/strip-symbols.sh "$ext/Contents/MacOS/VayuSetuFilter"
+python3 scripts/release/package-symbols.py   # keeps this build's filter symbols; the stripped binary carries none
 python3 - "$ext" <<'PY'
 import json, plistlib, sys
 from pathlib import Path

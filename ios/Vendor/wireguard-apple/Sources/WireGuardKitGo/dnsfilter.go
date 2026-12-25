@@ -11,8 +11,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -60,16 +62,33 @@ type dnsConfig struct {
 	Rebinding bool `json:"rebinding"`
 }
 
+// VSDR3 adds the four sets of rules the user wrote themselves, consulted before the list sets.
+var rulesMagicV3 = []byte("VSDR3\x00\x00\x00")
+
 type ruleSet struct {
 	blockSuffix, blockExact, allowSuffix, allowExact map[uint64]struct{}
 	threatSuffix, threatExact                        map[uint64]struct{}
+	userBlockSuffix, userBlockExact                  map[uint64]struct{}
+	userAllowSuffix, userAllowExact                  map[uint64]struct{}
+	// The first 8 bytes of the SHA-256 of the snapshot file, in hex. The app compares it with the digest of what it sent, so two
+	// different snapshots with the same number of rules are told apart. Empty when no snapshot was loaded.
+	digest string
+}
+
+// identity is the snapshot digest, empty for no rules at all.
+func (r *ruleSet) identity() string {
+	if r == nil {
+		return ""
+	}
+	return r.digest
 }
 
 func (r *ruleSet) count() int {
 	if r == nil {
 		return 0
 	}
-	return len(r.blockSuffix) + len(r.blockExact) + len(r.allowSuffix) + len(r.allowExact)
+	return len(r.blockSuffix) + len(r.blockExact) + len(r.allowSuffix) + len(r.allowExact) +
+		len(r.userBlockSuffix) + len(r.userBlockExact) + len(r.userAllowSuffix) + len(r.userAllowExact)
 }
 
 func fnv64(s string) uint64 {
@@ -92,6 +111,8 @@ func loadRules(path string) (*ruleSet, error) {
 	case len(data) >= 8 && bytes.Equal(data[:8], rulesMagic):
 	case len(data) >= 8 && bytes.Equal(data[:8], rulesMagicV2):
 		setCount = 6
+	case len(data) >= 8 && bytes.Equal(data[:8], rulesMagicV3):
+		setCount = 10
 	default:
 		return nil, errors.New("unknown rule snapshot format")
 	}
@@ -108,9 +129,9 @@ func loadRules(path string) (*ruleSet, error) {
 	if total > maxRules || len(data) != header+total*8 {
 		return nil, errors.New("rule snapshot is truncated or too large")
 	}
-	sets := make([]map[uint64]struct{}, 6)
+	sets := make([]map[uint64]struct{}, 10)
 	offset := header
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 10; i++ {
 		c := 0
 		if i < setCount {
 			c = counts[i]
@@ -121,7 +142,9 @@ func loadRules(path string) (*ruleSet, error) {
 			offset += 8
 		}
 	}
-	return &ruleSet{blockSuffix: sets[0], blockExact: sets[1], allowSuffix: sets[2], allowExact: sets[3], threatSuffix: sets[4], threatExact: sets[5]}, nil
+	sum := sha256.Sum256(data)
+	return &ruleSet{digest: hex.EncodeToString(sum[:8]), blockSuffix: sets[0], blockExact: sets[1], allowSuffix: sets[2], allowExact: sets[3], threatSuffix: sets[4], threatExact: sets[5],
+		userBlockSuffix: sets[6], userBlockExact: sets[7], userAllowSuffix: sets[8], userAllowExact: sets[9]}, nil
 }
 
 // isThreat reports whether a blocked name is on a security list. name is lowercase without a trailing dot.
@@ -153,48 +176,61 @@ const (
 	blocked
 )
 
-// decide: any allow match beats any block match. name is lowercase without a trailing dot.
+// decide applies the precedence contract: the user's own rules before list rules; within a tier the rule with the most
+// labels wins; equally specific rules resolve to allow. name is lowercase without a trailing dot.
 func (r *ruleSet) decide(name string) decision {
 	if r == nil || r.count() == 0 || name == "" {
 		return noMatch
 	}
-	exact := fnv64(name)
-	if _, ok := r.allowExact[exact]; ok {
-		return allowed
+	if d := tierDecision(name, r.userBlockSuffix, r.userBlockExact, r.userAllowSuffix, r.userAllowExact); d != noMatch {
+		return d
 	}
-	isBlocked := false
-	if _, ok := r.blockExact[exact]; ok {
-		isBlocked = true
+	return tierDecision(name, r.blockSuffix, r.blockExact, r.allowSuffix, r.allowExact)
+}
+
+// tierDecision walks from the full name towards its parents; the first label count that has any match is the most specific one.
+// An exact rule is as specific as a subdomain rule for the same name.
+func tierDecision(name string, blockSuffix, blockExact, allowSuffix, allowExact map[uint64]struct{}) decision {
+	if len(blockSuffix) == 0 && len(blockExact) == 0 && len(allowSuffix) == 0 && len(allowExact) == 0 {
+		return noMatch
 	}
+	first := true
 	for rest := name; rest != ""; {
 		h := fnv64(rest)
-		if _, ok := r.allowSuffix[h]; ok {
+		_, allowS := allowSuffix[h]
+		_, blockS := blockSuffix[h]
+		allowE, blockE := false, false
+		if first {
+			_, allowE = allowExact[h]
+			_, blockE = blockExact[h]
+		}
+		if allowS || allowE {
 			return allowed
 		}
-		if _, ok := r.blockSuffix[h]; ok {
-			isBlocked = true
+		if blockS || blockE {
+			return blocked
 		}
+		first = false
 		dot := strings.IndexByte(rest, '.')
 		if dot < 0 {
 			break
 		}
 		rest = rest[dot+1:]
 	}
-	if isBlocked {
-		return blocked
-	}
 	return noMatch
 }
 
 type dnsCounters struct {
-	Queries   uint64 `json:"queries"`
-	Answered  uint64 `json:"answered"`
-	Failed    uint64 `json:"failed"`
-	Dropped   uint64 `json:"dropped"`
-	Blocked   uint64 `json:"blocked"`
-	Threats   uint64 `json:"threats"`
-	Rules     uint64 `json:"rules"`
-	Rebinding uint64 `json:"rebinding"`
+	Queries  uint64 `json:"queries"`
+	Answered uint64 `json:"answered"`
+	Failed   uint64 `json:"failed"`
+	Dropped  uint64 `json:"dropped"`
+	Blocked  uint64 `json:"blocked"`
+	Threats  uint64 `json:"threats"`
+	Rules    uint64 `json:"rules"`
+	// Identity of the loaded rule snapshot (see ruleSet.digest); empty while none is loaded.
+	RulesDigest string `json:"rulesDigest"`
+	Rebinding   uint64 `json:"rebinding"`
 	// What the encrypted resolver itself did (see dnsstats.go).
 	Upstream resolverSnapshot `json:"upstream"`
 }
@@ -253,7 +289,7 @@ func (f *dnsFilter) reloadRules() {
 }
 
 func (f *dnsFilter) counters() dnsCounters {
-	return dnsCounters{Queries: f.queries.Load(), Answered: f.answered.Load(), Failed: f.failed.Load(), Dropped: f.dropped.Load(), Blocked: f.blockedCount.Load(), Threats: f.threatCount.Load(), Rules: uint64(f.rules.Load().count()), Rebinding: f.rebindCount.Load(), Upstream: f.up.stats.snapshot()}
+	return dnsCounters{Queries: f.queries.Load(), Answered: f.answered.Load(), Failed: f.failed.Load(), Dropped: f.dropped.Load(), Blocked: f.blockedCount.Load(), Threats: f.threatCount.Load(), Rules: uint64(f.rules.Load().count()), RulesDigest: f.rules.Load().identity(), Rebinding: f.rebindCount.Load(), Upstream: f.up.stats.snapshot()}
 }
 
 // ---- tun wrapper -------------------------------------------------------------------------

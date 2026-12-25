@@ -20,6 +20,9 @@ import Combine
     private var qualityWritable = true
     private let monitor = NWPathMonitor()
     private var pathSignature = ""
+    /// One instance for the whole app. Each screen used to make its own, and each started a path monitor and rewrote the same history file from its own copy,
+    /// so the last one to write won and the screens disagreed about the newest result.
+    static let shared = NetworkDiagnostics()
     init() {
         let url = LocalFiles.url("quality-history.json")
         if FileManager.default.fileExists(atPath: url.path) {
@@ -250,7 +253,7 @@ struct ConnectionEvent: Codable, Identifiable {
 
 enum LocalFiles {
     static func url(_ name: String) -> URL {
-        let directory = (Bundle.main.object(forInfoDictionaryKey: "VayuStorageDirectory") as? String) ?? "VayuSetu"
+        let directory = StorageContext.directory((Bundle.main.object(forInfoDictionaryKey: "VayuStorageDirectory") as? String) ?? "VayuSetu")
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(directory).appendingPathComponent(name)
     }
     static func write(_ data: Data, to url: URL) throws {

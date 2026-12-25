@@ -350,7 +350,7 @@ final class DNSOnlyRuntime: @unchecked Sendable {
     private var nextLogID: UInt64 = 1
     static let maximumLogged = 400
     /// `rules == nil` means filtering is off for this provider; an empty snapshot means it is on with nothing loaded.
-    init(upstream: any DNSUpstreaming, rules: DNSRuleSnapshot? = nil, rebinding: Bool = true, write: @escaping (Data) -> Void) { self.upstream = upstream; self.rules = rules; self.rebinding = rebinding; self.write = write; counters.rules = UInt64(rules?.count ?? 0) }
+    init(upstream: any DNSUpstreaming, rules: DNSRuleSnapshot? = nil, rebinding: Bool = true, write: @escaping (Data) -> Void) { self.upstream = upstream; self.rules = rules; self.rebinding = rebinding; self.write = write; counters.rules = UInt64(rules?.count ?? 0); counters.rulesDigest = (rules?.count ?? 0) > 0 ? rules?.identity : nil }
     var snapshot: DNSOnlyCounters { lock.lock(); var c = counters; lock.unlock(); c.upstream = upstream.statistics(); return c }
     func stop() { lock.lock(); stopped = true; lock.unlock() }
     /// The lookup list lives in memory only; switching it off discards it.
@@ -386,7 +386,10 @@ final class DNSOnlyRuntime: @unchecked Sendable {
         if queryLog.count > Self.maximumLogged { queryLog.removeFirst(queryLog.count - Self.maximumLogged) }
     }
     /// Atomically swaps the filter snapshot; in-flight queries keep the decision they already made.
-    func replaceRules(_ new: DNSRuleSnapshot?) { lock.lock(); rules = new; counters.rules = UInt64(new?.count ?? 0); lock.unlock() }
+    func replaceRules(_ new: DNSRuleSnapshot?) {
+        let digest = (new?.count ?? 0) > 0 ? new?.identity : nil   // hashed before taking the lock so lookups are not held up
+        lock.lock(); rules = new; counters.rules = UInt64(new?.count ?? 0); counters.rulesDigest = digest; lock.unlock()
+    }
     func handle(_ packet: Data) {
         guard let query = DNSPacketCodec.parseQuery(packet) else { return }
         lock.lock()

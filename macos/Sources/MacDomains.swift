@@ -59,28 +59,7 @@ import VayuSetuCore
 
     private func merge(_ taken: [DomainCount]) {
         guard let db else { _ = open(); if self.db == nil { return }; return merge(taken) }
-        let day = DomainHistory.day(for: Date())
-        var existing: [String: (allowed: Int, blocked: Int)] = [:]
-        var select: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT name, allowed, blocked FROM domain_day WHERE day = ?", -1, &select, nil) == SQLITE_OK {
-            sqlite3_bind_int64(select, 1, Int64(day))
-            while sqlite3_step(select) == SQLITE_ROW { existing[String(cString: sqlite3_column_text(select, 0))] = (Int(sqlite3_column_int64(select, 1)), Int(sqlite3_column_int64(select, 2))) }
-        }
-        sqlite3_finalize(select)
-        let merged = DomainHistory.merge(day: day, existing: existing, taken: taken.map { ($0.n, Int($0.a), Int($0.b)) })
-        sqlite3_exec(db, "BEGIN", nil, nil, nil)
-        sqlite3_exec(db, "DELETE FROM domain_day WHERE day = \(day)", nil, nil, nil)
-        var insert: OpaquePointer?
-        if sqlite3_prepare_v2(db, "INSERT INTO domain_day (day, name, allowed, blocked) VALUES (?, ?, ?, ?)", -1, &insert, nil) == SQLITE_OK {
-            for (name, value) in merged {
-                sqlite3_reset(insert)
-                sqlite3_bind_int64(insert, 1, Int64(day)); sqlite3_bind_text(insert, 2, name, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-                sqlite3_bind_int64(insert, 3, Int64(value.allowed)); sqlite3_bind_int64(insert, 4, Int64(value.blocked))
-                sqlite3_step(insert)
-            }
-        }
-        sqlite3_finalize(insert)
-        sqlite3_exec(db, "COMMIT", nil, nil, nil)
+        DomainHistoryTable.add(taken.map { ($0.n, Int($0.a), Int($0.b)) }, day: DomainHistory.day(for: Date()), limit: DomainHistory.perDayLimit, to: db)
         purgeOld()
         revision += 1
     }

@@ -42,12 +42,12 @@ struct VSDNSScreen: View {
     @State private var showingMode = false
     @State private var showingActivation = false
     @State private var showingCompatibility = false
-    @AppStorage("dns-vpn-notice-dismissed") private var noticeDismissed = false
+    @AppStorage("dns-vpn-notice-dismissed", store: StorageContext.defaults) private var noticeDismissed = false
     @Environment(\.openDNSTab) private var openDNSTab
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) fileprivate var dynamicTypeSize
-    @StateObject private var overviewNetwork = NetworkDiagnostics()
+    @StateObject private var overviewNetwork = NetworkDiagnostics.shared
     var locked: Bool { store.testing || tunnel.running || tunnel.busy || systemDNS.busy || store.connectionOperation }
     var matchingResolvers: [DNSProfile] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -445,7 +445,7 @@ struct VSModeScreen: View {
 }
 
 struct VSDNSSecurityScreen: View {
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
     var body: some View {
@@ -459,7 +459,7 @@ struct VSDNSSecurityScreen: View {
 struct VSDNSDiagnosticsScreen: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @StateObject private var network = NetworkDiagnostics()
+    @StateObject private var network = NetworkDiagnostics.shared
     private var runtimeName: String {
         if tunnel.localDNSRunning { return "Local DNS tunnel" }
         if tunnel.running { return tunnel.protocolName == "IKEv2" ? "IKEv2 · DNS set by the VPN server" : (tunnel.stats?.dnsCounters != nil ? "WireGuard · VayuSetu DNS filter" : "WireGuard · resolver or profile DNS") }
@@ -653,7 +653,7 @@ extension VSDNSScreen {
             HStack {
                 Text("DNS Provider").font(.headline)
                 Spacer()
-                Button("Change") { showingResolvers = true }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                Button { showingResolvers = true } label: { Text("Change").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                     .accessibilityIdentifier("DNSChangeResolver")
             }
             Button { showingResolvers = true } label: {

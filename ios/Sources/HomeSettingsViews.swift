@@ -37,7 +37,7 @@ struct VSHomeScreen: View {
                 if !store.protectionNotice.isEmpty { Label(store.protectionNotice, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("HomeProtectionNotice") }
                 if !TunnelController.available { Text("VPN connections require the signed VPN build. Profiles and diagnostics remain available.").font(.footnote).foregroundStyle(.secondary) }
             }.padding(16).frame(maxWidth: 820).frame(width: geometry.size.width)
-        }.scrollIndicators(.hidden).background(VSDesign.background) }
+        }.scrollIndicators(.hidden).background(VSDesign.background).onAppear { live.start() }.onDisappear { live.stop() } }
         .sheet(isPresented: $showingModes) { VSProtectionModeSheet(store: store, connectsAfterChoosing: modeSheetConnects).vsDialogHost().vsSheetChrome([.fraction(0.86), .large]) }
         #if os(iOS)
         .navigationTitle("").toolbar(.hidden, for: .navigationBar)
@@ -207,7 +207,7 @@ struct VSHomeScreen: View {
                 .accessibilityIdentifier("HomeVPNPower")
             VStack(spacing: 5) {
                 Button { modeSheetConnects = false; showingModes = true } label: {
-                    HStack(spacing: 5) { Text(connectionMessage).font(.headline); Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                    HStack(spacing: 5) { Text(connectionMessage).font(.headline); Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }.frame(minHeight: 44)
                 }.buttonStyle(VSPlainButtonStyle())
                     .accessibilityHint("Opens the protection mode selector").accessibilityIdentifier("HomeModeLabel")
                 Text(store.protectionSubtitle).font(.caption).foregroundStyle(.secondary)
@@ -275,9 +275,9 @@ struct VSHomeScreen: View {
 struct VSSettingsScreen: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
-    @AppStorage("appearance") private var appearance = "dark"
-    @AppStorage("live-activity-enabled") private var liveActivityEnabled = false
-    @StateObject private var checksNetwork = NetworkDiagnostics()
+    @AppStorage("appearance", store: StorageContext.defaults) private var appearance = "dark"
+    @AppStorage("live-activity-enabled", store: StorageContext.defaults) private var liveActivityEnabled = false
+    @StateObject private var checksNetwork = NetworkDiagnostics.shared
     @State private var removing = false
     var locked: Bool { tunnel.running || tunnel.busy || store.connectionOperation }
     var body: some View {
@@ -287,7 +287,7 @@ struct VSSettingsScreen: View {
                 VSNavLink { VSModeScreen(store: store, tunnel: tunnel) } label: { VSRow(title: "Protection modes", icon: "arrow.triangle.branch", value: store.savedModeTitle) }
                 VSNavLink { VSPrivacyLockScreen(store: store, tunnel: tunnel) } label: { VSRow(title: "Privacy Lock & connection rules", subtitle: "Strict routing, on-demand, local network", icon: "shield.lefthalf.filled") }
                 Toggle("Connect on launch", isOn: $store.connectOnLaunch)
-                Toggle("Automatic reconnect", isOn: Binding(get: { tunnel.autoReconnect }, set: { tunnel.autoReconnect = $0; UserDefaults.standard.set($0, forKey: "auto-reconnect") }))
+                Toggle("Automatic reconnect", isOn: Binding(get: { tunnel.autoReconnect }, set: { tunnel.autoReconnect = $0; StorageContext.defaults.set($0, forKey: "auto-reconnect") }))
             } header: { Text("Protection") } footer: { Text("Strict routing also enables on-demand and captures local-network, push-notification and internet-routable cellular-service traffic. Calling, notifications and local devices may be affected. Changes apply on the next connection, and leak protection still needs independent verification.") }
             VSSection {
                 Toggle("Connection notifications", isOn: Binding(get: { tunnel.notificationsEnabled }, set: { tunnel.setNotifications($0) }))
@@ -313,9 +313,9 @@ struct VSSettingsScreen: View {
                 VSNavLink { VSSecurityCenter(store: store, tunnel: tunnel) } label: { VSRow(title: "Security Center", subtitle: "Egress checks, provider filters, hardening", icon: "lock.shield") }
                 VSNavLink { VSCardList { VSSection { RetryPreferences(tunnel: tunnel, store: store) } }.vsHeader("Connection Recovery") } label: { VSRow(title: "Connection recovery", subtitle: "Retries and timeouts", icon: "arrow.clockwise") }
                 VSNavLink { VSEmergencyResetScreen(store: store, tunnel: tunnel) } label: { VSRow(title: "Emergency reset", icon: "arrow.counterclockwise") }
-                Button("Remove Saved VPN Configuration", role: .destructive) { removing = true }.disabled(locked)
+                Button(role: .destructive) { removing = true } label: { Text("Remove Saved VPN Configuration").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }.disabled(locked)
             }
-            VSSection("About") { VSRow(title: "VayuSetu", subtitle: "By R3dby", value: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "Development"); VSNavLink { VSCheckDetail(title: "Acknowledgements", explanation: "VayuSetu uses the WireGuard backend. Credentials are retained in this device’s Keychain.", output: notices) } label: { Text("Acknowledgements") }; VSNavLink { VSFilterCreditsScreen() } label: { Text("Filter list credits") } }
+            VSSection("About") { VSRow(title: "VayuSetu", subtitle: "By Reddy Apps", value: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "Development"); VSNavLink { VSCheckDetail(title: "Acknowledgements", explanation: "VayuSetu uses the WireGuard backend. Credentials are retained in this device’s Keychain.", output: notices) } label: { Text("Acknowledgements") }; VSNavLink { VSFilterCreditsScreen() } label: { Text("Filter list credits") } }
         }.vsList().vsHeader("Settings")
         .vsConfirm(isPresented: $removing, title: "Remove the saved VPN configuration?", message: "Your imported profiles and keys remain available.", confirm: "Remove", destructive: true, icon: "trash.fill") { Task { do { try await tunnel.removeConfiguration() } catch { store.notice = error.localizedDescription } } })
     }
@@ -397,7 +397,7 @@ private struct ControlDFilter: Identifiable, Hashable {
         guard let group = Bundle.main.object(forInfoDictionaryKey: "VayuAppKeychainGroup") as? String, !group.isEmpty else {
             throw AppIssue(message: "The app-only Keychain entitlement is unavailable in this build.")
         }
-        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "app.vayusetu.controld", kSecAttrAccount as String: "controld-api-write-token", kSecAttrAccessGroup as String: group]
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: StorageContext.name("app.vayusetu.controld"), kSecAttrAccount as String: "controld-api-write-token", kSecAttrAccessGroup as String: group]
     }
     private static func readToken() throws -> Data? {
         var q = try query(); q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -507,11 +507,11 @@ struct VSSecurityCenter: View {
     @ObservedObject var store: AppStore
     @ObservedObject var tunnel: TunnelController
     @StateObject private var controlD = ControlDProtectionModel()
-    @State private var observerURL = UserDefaults.standard.string(forKey: "security-observer-url") ?? ""
+    @State private var observerURL = StorageContext.defaults.string(forKey: "security-observer-url") ?? ""
     @State private var observerMessage = "Not configured"
     @State private var observerRunning = false
     @State private var observerAddress = ""
-    @State private var expectedExit = UserDefaults.standard.string(forKey: "security-observer-expected-exit") ?? ""
+    @State private var expectedExit = StorageContext.defaults.string(forKey: "security-observer-expected-exit") ?? ""
     private var hasControlD: Bool {
         guard let host = URL(string: store.endpoint)?.host?.lowercased() else { return false }
         return host == "controld.com" || host.hasSuffix(".controld.com")
@@ -525,8 +525,8 @@ struct VSSecurityCenter: View {
                 Text("On-demand reconnect is enabled for strict routing. iOS still keeps some network-control and captive-portal traffic outside a personal packet tunnel.").font(.footnote).foregroundStyle(.secondary)
             }
             VSSection {
-                TextField("https://your-domain.example", text: $observerURL)
-                TextField("Expected VPN exit IP (optional)", text: $expectedExit)
+                TextField("https://your-domain.example", text: $observerURL).vsInput().vsURLKeyboard()
+                TextField("Expected VPN exit IP (optional)", text: $expectedExit).vsInput()
                 HStack { Button("Save endpoint") { saveObserver() }.disabled(!validObserverURL); Button(observerRunning ? "Checking…" : "Observe this connection") { Task { await runObserver() } }.disabled(observerRunning || !validObserverURL) }
                 Text(observerMessage).font(.footnote).foregroundStyle(observerMessage.contains("mismatch") ? .orange : .secondary)
                 if !observerAddress.isEmpty { VSRow(title: "Observer saw", icon: "globe", value: observerAddress) }
@@ -561,12 +561,12 @@ struct VSSecurityCenter: View {
     }
     private var validObserverURL: Bool {
         guard let url = URL(string: observerURL.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
-        return url.scheme == "https" && url.host != nil && url.user == nil && url.password == nil && url.query == nil && url.fragment == nil && (url.path.isEmpty || url.path == "/") && (url.port == nil || url.port == 443)
+        return url.scheme?.lowercased() == "https" && url.host != nil && url.user == nil && url.password == nil && url.query == nil && url.fragment == nil && (url.path.isEmpty || url.path == "/") && (url.port == nil || url.port == 443)
     }
     private func saveObserver() {
         guard validObserverURL else { observerMessage = "Enter a valid HTTPS observer URL on port 443."; return }
-        UserDefaults.standard.set(observerURL, forKey: "security-observer-url")
-        UserDefaults.standard.set(expectedExit, forKey: "security-observer-expected-exit")
+        StorageContext.defaults.set(observerURL, forKey: "security-observer-url")
+        StorageContext.defaults.set(expectedExit, forKey: "security-observer-expected-exit")
         observerMessage = "Saved. Results remain a sampled app connection only."
     }
     @MainActor private func runObserver() async {
@@ -578,7 +578,7 @@ struct VSSecurityCenter: View {
             let nonce = nonceBytes.map { String(format: "%02x", $0) }.joined()
             var url = base.appendingPathComponent("v1/observe")
             var parts = URLComponents(url: url, resolvingAgainstBaseURL: false); parts?.queryItems = [URLQueryItem(name: "nonce", value: nonce)]
-            guard let requestURL = parts?.url, requestURL.host == base.host, requestURL.scheme == "https" else { throw AppIssue(message: "Invalid observer URL.") }
+            guard let requestURL = parts?.url, requestURL.host == base.host, requestURL.scheme?.lowercased() == "https" else { throw AppIssue(message: "Invalid observer URL.") }
             url = requestURL
             var request = URLRequest(url: url, timeoutInterval: 10); request.httpMethod = "GET"; request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
             let blocker = ObserverSession(); let session = URLSession(configuration: .ephemeral, delegate: blocker, delegateQueue: nil); defer { session.invalidateAndCancel() }
@@ -750,15 +750,19 @@ struct VSProtectionModeSheet: View {
     @Published private(set) var up: Double?
     private var meter = InterfaceSpeedMeter()
     private var task: Task<Void, Never>?
-    init() { start() }
     deinit { task?.cancel() }
+    /// Sampling runs only while Home is showing, so no other tab pays for a once-a-second redraw of Home.
     func start() {
         guard task == nil else { return }
         task = Task { [weak self] in
             while !Task.isCancelled {
-                if let self, let sample = self.meter.sample() { self.down = sample.down; self.up = sample.up }
+                if let self, let sample = self.meter.sample() {
+                    if self.down != sample.down { self.down = sample.down }
+                    if self.up != sample.up { self.up = sample.up }
+                }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
+    func stop() { task?.cancel(); task = nil; meter = InterfaceSpeedMeter(); down = nil; up = nil }
 }

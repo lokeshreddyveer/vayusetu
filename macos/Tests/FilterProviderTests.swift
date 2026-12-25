@@ -65,6 +65,47 @@ final class TestFlow: NEFilterFlow {
         failClosed.unavailableAction = .block; attended.setSettings(failClosed)
         _ = attended.decide(NEFilterFlow(), info)
         check(attended.pendingQuestions().count == 1 && (attended.currentUsage().unattendedBlocked ?? 0) == 0)
+        // Apple-signed shells and interpreters are not trusted for being Apple's, whatever version suffix or capitalisation their name carries
+        for tool in ["curl", "Python", "python3", "python3.12", "perl5.38", "ssh", "scp", "rsync", "zsh", "tclsh8.5", "nscurl"] { check(!AppleSignedTrust.isTrustedByDefault(appName: tool)) }
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "tool", identifier: "com.apple.python3"))
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "x", identifier: "com.apple.curl"))
+        check(AppleSignedTrust.isTrustedByDefault(appName: "Safari", identifier: "com.apple.Safari"))
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "helper", identifier: "helper"))                  // Apple-signed but outside Apple's identifier namespace
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "tclsh8.5", identifier: "com.tcltk.tclsh"))
+        for tool in ["ipptool", "ldapmodify", "snmpset", "xsltproc", "gh", "pip3", "gem", "irb", "xcodebuild", "lldb"] { check(!AppleSignedTrust.isTrustedByDefault(appName: tool, identifier: "com.apple." + tool)) }
+        // Where the running program lives decides before its name does: copying or renaming a tool changes neither the path it runs from nor its signing identifier
+        let safari = "/System/Applications/Safari.app/Contents/MacOS/Safari"
+        check(AppleSignedTrust.isTrustedByDefault(appName: "Safari", identifier: "com.apple.Safari", path: safari))
+        check(AppleSignedTrust.isTrustedByDefault(appName: "trustd", identifier: "com.apple.trustd", path: "/usr/libexec/trustd"))
+        check(AppleSignedTrust.isTrustedByDefault(appName: "nsurlsessiond", identifier: "com.apple.nsurlsessiond", path: "/usr/libexec/nsurlsessiond"))
+        check(AppleSignedTrust.isTrustedByDefault(appName: "mDNSResponder", identifier: "com.apple.mDNSResponder", path: "/usr/sbin/mDNSResponder"))
+        check(AppleSignedTrust.isTrustedByDefault(appName: "softwareupdated", identifier: "com.apple.softwareupdated", path: "/System/Library/PrivateFrameworks/MobileSoftwareUpdate.framework/XPCServices/softwareupdated.xpc/Contents/MacOS/softwareupdated"))
+        for path in ["/usr/bin/ping", "/usr/bin/curl", "/bin/sh", "/sbin/ping6", "/usr/sbin/tcpdump", "/usr/sbin/sshd", "/Library/Developer/CommandLineTools/usr/bin/git",
+                     "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild", "/System/Library/Frameworks/Ruby.framework/Versions/2.6/usr/bin/ruby",
+                     "/System/Library/Filesystems/ftp.fs/Contents/Resources/mount_ftp", "/usr/libexec/cups/backend/socket", "/System/Volumes/Data/tmp/Safari.app/Contents/MacOS/Safari", "/tmp/X.app/Contents/MacOS/whois", "/tmp/X.app/Contents/MacOS/ping", "/Applications/Evil.app/Contents/MacOS/whois", "/tmp/Safari.app/Contents/MacOS/Helper", "/tmp/curl", "/tmp/Safari.app/Contents/Resources/curl", "/Users/x/foo", "", "relative/path",
+                     "/System/Library/CoreServices/../../../tmp/evil"] {
+            check(!AppleSignedTrust.isTrustedByDefault(appName: "Safari", identifier: "com.apple.Safari", path: path))
+        }
+        check(AppleSignedTrust.isTrustedByDefault(appName: "Xcode", identifier: "com.apple.dt.Xcode", path: "/Applications/Xcode.app/Contents/MacOS/Xcode", bundled: true))   // an app outside /System is trusted for its own main executable
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "Xcode", identifier: "com.apple.dt.Xcode", path: "/Applications/Xcode.app/Contents/MacOS/Xcode"))   // ...but only when its signature seals a bundle Info.plist
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "whois", identifier: "com.apple.whois", path: "/tmp/whois.app/Contents/MacOS/whois", bundled: false))   // a tool copied into a folder named after it
+        check(AppleSignedTrust.isTrustedByDefault(appName: "Safari", identifier: "com.apple.Safari", path: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"))
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "ping", identifier: "com.apple.ping", path: "/System/Volumes/Preboot/Cryptexes/OS/usr/bin/ping"))
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "x", identifier: "com.apple.x", path: "/System/Volumes/Preboot/Cryptexes/OS/../../../../tmp/x"))
+        check(AppleSignedTrust.isTrustedByDefault(appName: "Installer", identifier: "com.apple.installer", path: "/System/Library/CoreServices/Installer.app/Contents/MacOS/Installer"))
+        check(!AppleSignedTrust.isTrustedByDefault(appName: "tool", identifier: "com.apple.python3.12", path: "/usr/libexec/x"))   // a dotted version number is not the tool's name
+        for daemon in ["smbd", "netbiosd", "cupsd"] { check(AppleSignedTrust.isTrustedByDefault(appName: daemon, identifier: "com.apple." + daemon, path: "/usr/sbin/" + daemon)) }
+        for name in ["curl", "renamed", "Safari"] { check(!AppleSignedTrust.isTrustedByDefault(appName: name, identifier: "com.apple.curl", path: "/usr/libexec/" + name)) }   // a renamed copy keeps its signing identifier
+        for name in ["ldapsearch", "ldapmodify", "snmpset", "snmpbulkwalk", "sshd-session", "sftp-server", "ssh-keysign", "mount_url", "mount_ftp", "ftp-proxy", "tftpd", "javac", "java_home", "PlistBuddy", "MiniTerm"] {
+            check(!AppleSignedTrust.isTrustedByDefault(appName: name, identifier: "com.apple." + name, path: "/usr/libexec/" + name))
+        }
+        for name in ["Safari", "Mail", "Finder", "Dock", "Siri", "Software Update", "SystemUIServer", "Captive Network Assistant"] {   // names that begin like a denied family or sit next to one
+            check(AppleSignedTrust.isTrustedByDefault(appName: name, identifier: "com.apple." + name.replacingOccurrences(of: " ", with: ""), path: "/System/Library/CoreServices/" + name + ".app/Contents/MacOS/" + name))
+        }
+        for app in ["Safari", "mDNSResponder", "softwareupdated", "Mail"] { check(AppleSignedTrust.isTrustedByDefault(appName: app)) }
+        // When nobody is left to answer, the waiting connection gets the configured unattended action (here Block), and is listed with the reason
+        attended.releaseAll()
+        check(attended.pendingQuestions().isEmpty && attended.recent(after: 0).last?.verdict == .block && attended.recent(after: 0).last?.reason == "VayuSetu could not ask" && attended.currentUsage().unattendedBlocked == 1)
         let legacy = try JSONDecoder().decode(FilterSettings.self, from: Data("{\"askMode\":true}".utf8))
         check(legacy.unavailableAction == .allow)
         let legacyFlow = try JSONDecoder().decode(FlowRecord.self, from: Data("{\"id\":1,\"time\":0,\"app\":\"a\",\"appName\":\"A\",\"host\":\"h\",\"port\":\"1\",\"proto\":\"TCP\",\"outbound\":true,\"verdict\":\"allow\"}".utf8))

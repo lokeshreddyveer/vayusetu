@@ -134,6 +134,7 @@
 			<array>
 				<string>6896F9BA189B42616A0E6E19</string>
 				<string>6A6208D3EB6B313B127D2D50</string>
+				<string>10D815F17433952D27B42E25</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -183,6 +184,7 @@
 			<array>
 				<string>A646B0C62FE2C86CCF556A62</string>
 				<string>CF180CF6236813BA7BF14D2E</string>
+				<string>B7345058173A557CF0E10138</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -426,6 +428,7 @@
 			<array>
 				<string>A53E2C5F6D0A868FF2D0026D</string>
 				<string>7569A1B3DFF86C74E7F445D2</string>
+				<string>CFACFE032746DC0C0436A5DB</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -693,6 +696,7 @@
 			<array>
 				<string>010A643B271D6C50E7606991</string>
 				<string>E91DFC4D4312D305E9E244CE</string>
+				<string>42E51BBEDDDAE492A2728589</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -2443,6 +2447,7 @@
 			<array>
 				<string>4ECA4ECF597525E57418024A</string>
 				<string>194E446F6F1795C72B1AEA56</string>
+				<string>AD164744B2F8CC8DCD7061E6</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -3359,6 +3364,7 @@
 			<key>buildPhases</key>
 			<array>
 				<string>73F2B6BD0CD7C5EA329F0898</string>
+				<string>B71DC36E5707481938C81174</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -4095,6 +4101,7 @@
 			<array>
 				<string>32C18D2606CFAD7CDE011514</string>
 				<string>83C534782813E5EC4A930834</string>
+				<string>718A3CCDFEF9C5EE45E71349</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -4172,6 +4179,168 @@
 			<string>BF0E170CA72DD0FDEFBFF3D9</string>
 			<key>productName</key>
 			<string>VayuSetuCore</string>
+		</dict>
+		<key>5DAD2224A51A04DA492E2A5D</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>text.xml</string>
+			<key>path</key>
+			<string>Configuration/SafariPrivacy/PrivacyInfo.xcprivacy</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>5EE1045E8EC7FDFAE36812F7</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>5DAD2224A51A04DA492E2A5D</string>
+		</dict>
+		<key>10D815F17433952D27B42E25</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>5EE1045E8EC7FDFAE36812F7</string>
+			</array>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>C4B0FBF979FA926363E691C5</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>5DAD2224A51A04DA492E2A5D</string>
+		</dict>
+		<key>B7345058173A557CF0E10138</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>C4B0FBF979FA926363E691C5</string>
+			</array>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>48DD67B0DCA1059077A4245A</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>5DAD2224A51A04DA492E2A5D</string>
+		</dict>
+		<key>CFACFE032746DC0C0436A5DB</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>48DD67B0DCA1059077A4245A</string>
+			</array>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>AFC5C233C27AB13D0D435E37</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>5DAD2224A51A04DA492E2A5D</string>
+		</dict>
+		<key>42E51BBEDDDAE492A2728589</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>AFC5C233C27AB13D0D435E37</string>
+			</array>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>EE7E6F37A57870F0A69C6A6A</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>5DAD2224A51A04DA492E2A5D</string>
+		</dict>
+		<key>AD164744B2F8CC8DCD7061E6</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>EE7E6F37A57870F0A69C6A6A</string>
+			</array>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>129C0BADD4137BBF4396FC1B</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>text.xml</string>
+			<key>path</key>
+			<string>Configuration/ActivityPrivacy/PrivacyInfo.xcprivacy</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>05957953C24FC9EC57860F12</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>129C0BADD4137BBF4396FC1B</string>
+		</dict>
+		<key>B71DC36E5707481938C81174</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>05957953C24FC9EC57860F12</string>
+			</array>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>A062FD86CE1AAFE0408A39B2</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>5DAD2224A51A04DA492E2A5D</string>
+		</dict>
+		<key>718A3CCDFEF9C5EE45E71349</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>A062FD86CE1AAFE0408A39B2</string>
+			</array>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
 		</dict>
 	</dict>
 	<key>rootObject</key>

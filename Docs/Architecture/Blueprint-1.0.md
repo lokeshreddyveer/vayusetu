@@ -3,7 +3,7 @@
 
 **Version:** Architecture Blueprint 1.0  
 **Platform:** macOS 26+ initially; iOS planned  
-**Brand:** R3dby  
+**Brand:** Reddy Apps  
 **Project location:** `~/Documents/VayuSetu`  
 **VPN support:** Provider-independent, WireGuard initially  
 **DNS support:** Provider-independent, encrypted DNS  
