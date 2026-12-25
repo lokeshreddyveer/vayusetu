@@ -459,7 +459,7 @@ struct RecoveryRecord: Codable, Identifiable, Equatable {
     // MARK: Lab
     func traceroute(to host: String = "1.1.1.1") async {
         tracing = true; hops = []; defer { tracing = false }
-        let output = await Self.run("/usr/sbin/traceroute", ["-n", "-q", "1", "-w", "1", "-m", "20", host], timeout: 45)
+        let output = await Self.run("/usr/sbin/traceroute", ["-n", "-q", "1", "-w", "1", "-m", "20", "--", host], timeout: 45)
         hops = TracerouteParser.parse(output)
     }
 

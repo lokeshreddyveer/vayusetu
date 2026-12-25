@@ -147,7 +147,7 @@ public enum ABPContentParser {
         return isAllow ? .allow(rule) : .block(rule)
     }
     private static func isPlainDomainLine(_ line: String) -> Bool {
-        let fields = line.split(whereSeparator: \.isWhitespace)
+        let fields = line.lowercased().split(whereSeparator: \.isWhitespace).map { $0.hasSuffix(".") && $0.count > 1 ? $0.dropLast() : $0 }
         if let first = fields.first, ["0.0.0.0", "127.0.0.1", "127.0.1.1", "255.255.255.255", "::", "::1", "fe80::1%lo0"].contains(String(first)) { return true }
         guard fields.count == 1, let word = fields.first, !word.contains(where: { "/*^|$?=&:~@".contains($0) }), validDomain(String(word)) else { return false }
         // Real host labels only: "-ad-banner." and ".adserver." are substring patterns, not domains, and stay URL rules.

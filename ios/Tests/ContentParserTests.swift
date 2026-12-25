@@ -52,6 +52,7 @@ import Foundation
         // File names stay URL rules, and hosts lines for other loopback addresses are skipped
         check(parse("adsbygoogle.js\nbanner.gif\n").blocks.count == 2)
         check(parse("127.0.1.1 ads.example.com\n").blocks.isEmpty)
+        check(parse("Ads.Example.COM\nads.example.org.\n-ad-banner.\n").blocks.count == 1)
         // An id selector still hides, and a real path pattern is still a URL rule
         check(parse("###sponsor-box\n").hides.count == 1 && parse("/ads/frame.\n").blocks.count == 1)
         // AdGuard's "||host^|" is the same whole-domain rule as "||host^", so it is the domain parser's, not a URL rule

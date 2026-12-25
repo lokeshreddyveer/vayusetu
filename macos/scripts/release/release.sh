@@ -76,6 +76,7 @@ preflight() {
     [[ "$free_kb" -gt 5000000 ]] || bad "5 GB of free disk space (have $((free_kb/1048576)) GB)"
     if [[ -e "$dmg" ]]; then echo "NOTE  $dmg already exists and will be replaced" >&2; fi
     pgrep -f "scripts/build-vpn.sh" >/dev/null && bad "no other build running (build-vpn.sh is running)"
+    pgrep -f "bash scripts/build.sh" >/dev/null && bad "no other build running (build.sh is running)"
     local changes; changes="$(cd "$root" && git status --porcelain | wc -l | tr -d ' ')"
     if [[ "$changes" != "0" ]]; then
         if [[ $allow_dirty -eq 1 ]]; then echo "NOTE  $changes uncommitted change(s): this build will be marked dirty and cannot be cleared for release" >&2
