@@ -20,6 +20,19 @@ import Foundation
         func rule(_ d: String, _ a: FilterAction = .block, _ t: FilterTier = .subscription) -> FilterRule { try! FilterRule(domain: d, action: a, scope: .domainAndSubdomains, tier: t, source: "t") }
         let fit1 = try! SafariRuleCompiler.fit([rule("ads.example.com"), rule("example.com"), rule("other.org"), rule("a.b.other.org")])
         check(fit1.applied == 2 && fit1.candidates == 4)
+        // An allow rule between a blocked parent and a deeper block keeps the deeper block (the most specific rule wins, in DNS and in Safari)
+        let between = try! SafariRuleCompiler.fit([rule("example.com"), rule("cdn.example.com", .allow), rule("ads.cdn.example.com")])
+        check(between.applied == 3)
+        let siblings = try! SafariRuleCompiler.fit([rule("example.com"), rule("cdn.example.com", .allow), rule("ads.other.example.com")])
+        check(siblings.applied == 2)                                                  // not under the allowed name, so the parent still covers it
+        // A user rule comes after the page exceptions of a list, so such an exception cannot override it
+        var pageRules = ContentRuleSet(); pageRules.allows = ["{\"trigger\":{\"url-filter\":\"EXCEPTION\"},\"action\":{\"type\":\"ignore-previous-rules\"}}"]
+        pageRules.siteAllows = ["{\"trigger\":{\"url-filter\":\"SITEOFF\"},\"action\":{\"type\":\"ignore-previous-rules\"}}"]
+        let ordered = String(data: try! SafariRuleCompiler.fit([rule("list.example"), rule("mine.example", .block, .user)], content: pageRules).data, encoding: .utf8)!
+        let exception = ordered.range(of: "EXCEPTION")!.lowerBound
+        check(ordered.range(of: "list\\\\.example")!.lowerBound < exception && exception < ordered.range(of: "mine\\\\.example")!.lowerBound)
+        // "Turn blocking off for this site" still cancels the user's own rules: it is the very last
+        check(ordered.range(of: "mine\\\\.example")!.lowerBound < ordered.range(of: "SITEOFF")!.lowerBound)
         let many = (0..<(SafariRuleCompiler.fitBudget + 500)).map { rule("host\($0).test.com".replacingOccurrences(of: "test.com", with: "site\($0).org")) } + [rule("keep.net", .allow), rule("mine.net", .block, .user)]
         let fit2 = try! SafariRuleCompiler.fit(many)
         check(fit2.applied == SafariRuleCompiler.fitBudget && fit2.candidates == many.count)
@@ -29,6 +42,9 @@ import Foundation
         // AdGuard's "||host^|" means the same as "||host^": its exception must reach the engine
         let adguard = try! FilterParser.parse(Data("||a.example.com^\n@@||a.example.com^|\n||b.example.com^|\n".utf8), source: "ag")
         check(adguard.rules.count == 3 && adguard.rules.contains { $0.domain == "a.example.com" && $0.action == .allow } && adguard.rules.contains { $0.domain == "b.example.com" && $0.action == .block })
+        // "$important" alone keeps a host rule; any other option still means a rule a domain filter cannot express
+        let important = try! FilterParser.parse(Data("||c.example.com^$important\n@@||d.example.com^$important\n||e.example.com^$third-party\n||f.example.com^$important,third-party\n".utf8), source: "imp")
+        check(Set(important.rules.map(\.domain)) == ["c.example.com", "d.example.com"] && important.rejected == 2)
         let parsedMixed = try! FilterParser.parse(Data(mixed.utf8), source: "t")
         check(Set(parsedMixed.rules.map(\.domain)) == ["ads.example.com", "tracker.example.net"] && parsedMixed.rejected >= 5)
         check((try? FilterDomain.normalize("github.com##.ad")) == nil && (try? FilterDomain.normalize("example.com#fragment")) == nil && (try? FilterDomain.normalize("example.com?x=1")) == nil)

@@ -23,8 +23,10 @@ The paid development build was installed on the paired iPhone and Home was visua
 cd ~/Documents/VayuSetu/macos
 bash scripts/build.sh
 bash scripts/build-vpn.sh
-bash scripts/release/auto-sign.sh
+bash scripts/release/release.sh
 ```
+
+The supported signing path is `release.sh`, which uses the direct Developer ID workflow (`sign-devid.sh`) described below. `scripts/release/auto-sign.sh` is kept but is currently not usable: Xcode's automatic export needs an App Store Connect key allowed to use cloud-managed certificates (the key used for `release.sh` is not), and its final stage (`sign.sh`, `prepare.py`, `verify.py`) still expects a single Safari extension while the app now ships six. The paragraphs below describe that automatic workflow.
 
 The signing workflow generates VayuSetuSigning.xcodeproj around the existing universal binaries. It preserves restricted entitlements in the archive, then uses Xcode's automatic Developer ID distribution export to request the exact host and system-extension profiles. Profiles are validated before preparing the final signed app and DMG. Xcode must have the developer account signed in, and the local Developer ID Application certificate must have its private key.
 

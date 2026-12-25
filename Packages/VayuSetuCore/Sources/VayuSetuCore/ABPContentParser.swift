@@ -11,11 +11,23 @@ public struct ContentRuleSet: Codable, Equatable, Sendable {
     public var hides: [String] = []
     /// URL-pattern exceptions (`ignore-previous-rules`); they must come after everything they cancel.
     public var allows: [String] = []
+    /// "Turn blocking off for this site": they cancel every rule before them, the user's own rules included, so they go last.
+    public var siteAllows: [String] = []
     public var unsupported = 0
     public init() {}
-    public var count: Int { blocks.count + hides.count + allows.count }
+    private enum CodingKeys: String, CodingKey { case blocks, hides, allows, siteAllows, unsupported }
+    /// Rule sets saved before `siteAllows` existed still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        blocks = try c.decodeIfPresent([String].self, forKey: .blocks) ?? []
+        hides = try c.decodeIfPresent([String].self, forKey: .hides) ?? []
+        allows = try c.decodeIfPresent([String].self, forKey: .allows) ?? []
+        siteAllows = try c.decodeIfPresent([String].self, forKey: .siteAllows) ?? []
+        unsupported = try c.decodeIfPresent(Int.self, forKey: .unsupported) ?? 0
+    }
+    public var count: Int { blocks.count + hides.count + allows.count + siteAllows.count }
     public var isEmpty: Bool { count == 0 }
-    public mutating func append(_ other: ContentRuleSet) { blocks += other.blocks; hides += other.hides; allows += other.allows }
+    public mutating func append(_ other: ContentRuleSet) { blocks += other.blocks; hides += other.hides; allows += other.allows; siteAllows += other.siteAllows }
 }
 
 public enum ABPContentParser {
@@ -48,6 +60,8 @@ public enum ABPContentParser {
             }
             if line.contains("#?#") || line.contains("#@#") || line.contains("#$#") || line.contains("#%#") || line.contains("#@?#") || line.contains("#$?#") || line.contains("#@$?#") || line.contains("#@%#") || line.contains("#@$#") || line.contains("$$") || line.contains("$@$") { result.unsupported += 1; continue }
             if line.hasPrefix("#") { continue }                       // a "#" line that is not an element rule is a comment, as FilterParser reads it
+            // A plain "||host^$important" is applied as a domain rule by FilterParser, so it is neither a URL rule nor unsupported here.
+            if line.hasSuffix("$important"), line.hasPrefix("||") || line.hasPrefix("@@||"), isPlainDomainLine(String(line.dropLast("$important".count)).replacingOccurrences(of: "@@", with: "").replacingOccurrences(of: "||", with: "").replacingOccurrences(of: "^", with: "")), !line.dropLast("$important".count).dropFirst(2).contains("/") { continue }
             switch networkRule(line) {
             case .skip: continue                                      // a plain ||domain^ is already a domain rule
             case .unsupported: result.unsupported += 1

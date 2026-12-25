@@ -65,6 +65,9 @@ import Foundation
         // Limit
         let many = (0..<50).map { "||site\($0).example.com/ads/*$script" }.joined(separator: "\n")
         check(ABPContentParser.parse(Data(many.utf8), limit: 10).blocks.count == 10)
+        // A plain host rule with only $important is a domain rule elsewhere: not counted as unsupported, not a URL rule
+        let imp = parse("||ads.example.com^$important\n@@||ok.example.com^$important\n||x.example.com/path^$important\n")
+        check(imp.unsupported == 1 && imp.blocks.isEmpty && imp.allows.isEmpty)
         print("Content parser checks passed: \(count)")
     }
 }

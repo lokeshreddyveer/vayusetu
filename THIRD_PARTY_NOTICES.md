@@ -14,7 +14,7 @@ components listed here, each under its own licence. The full notices ship inside
 | golang.org/x/crypto | v0.58.0 | BSD 3-Clause, plus patent grant | The Go Authors | same | Go module cache |
 | golang.org/x/net | v0.61.0 | BSD 3-Clause, plus patent grant | The Go Authors | same | Go module cache |
 | golang.org/x/sys | v0.49.0 | BSD 3-Clause, plus patent grant | The Go Authors | same | Go module cache |
-| Go runtime and standard library | go1.27.2, runtime patched for the continuous clock | BSD 3-Clause, plus patent grant | The Go Authors | statically linked into the Go library | `ios/Tools/go` (not committed) |
+| Go runtime and standard library | go1.27.5, runtime patched for the continuous clock | BSD 3-Clause, plus patent grant | The Go Authors | statically linked into the Go library | `ios/Tools/go` (not committed) |
 | Public Suffix List | pinned 2026-10-11 | MPL 2.0 | Mozilla Foundation and contributors | rule-scope protection (iPhone and Mac) | `Packages/VayuSetuCore/Sources/VayuSetuCore/PublicSuffixData.swift` |
 | DB-IP Lite country database | compiled 2026-10-18 | CC BY 4.0 | DB-IP.com | Mac country lookups (Network Map) | `macos/Resources/Geo` (the two `.bin` tables are generated, not committed) |
 | Natural Earth country label coordinates | 2026-10-18 | public domain | Natural Earth contributors | Mac Network Map | `macos/Resources/Geo/Countries.json` |

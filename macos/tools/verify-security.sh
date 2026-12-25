@@ -13,19 +13,19 @@
 set -u
 WITH_VPN=1; [ "${1:-}" = "--no-vpn" ] && WITH_VPN=0
 OUT="${TMPDIR:-/tmp}/vayusetu-security-$(date +%Y%m%d-%H%M%S).txt"; : > "$OUT"
-pass=0; fail=0; nv=0
+pass=0; fail=0; nv=0; COMPLETE=0; REACHED_END=0      # COMPLETE becomes 1 only when the run reached its end and verified the restore
 # What this run observed, kept beside the other evidence so the project's status is derived from runs, not written by hand. The build is the one in scripts/version.json.
 EVIDENCE="$(cd "$(dirname "$0")/.." && pwd)/test-evidence/security-run.json"
 record_run() {
     # A run that stopped before its first check (app closed, tunnel not off, no network) has no result, and must not overwrite the last real one with zeros.
     [ $((pass+fail+nv)) -gt 0 ] || return 0
     mkdir -p "$(dirname "$EVIDENCE")"
-    python3 - "$EVIDENCE" "$pass" "$fail" "$nv" "$WITH_VPN" "$(cd "$(dirname "$0")/.." && pwd)/scripts/version.json" <<'EOF'
+    python3 - "$EVIDENCE" "$pass" "$fail" "$nv" "$WITH_VPN" "$(cd "$(dirname "$0")/.." && pwd)/scripts/version.json" "$COMPLETE" <<'EOF'
 import json, sys
 from datetime import datetime, timezone
-path, passed, failed, unverified, with_vpn, version = sys.argv[1:7]
+path, passed, failed, unverified, with_vpn, version, complete = sys.argv[1:8]
 json.dump({"recorded": datetime.now(timezone.utc).isoformat(timespec="seconds"), "build": json.load(open(version))["build"],
-           "passed": int(passed), "failed": int(failed), "notVerified": int(unverified), "withVPN": with_vpn == "1"}, open(path, "w"), indent=2); open(path, "a").write("\n")
+           "passed": int(passed), "failed": int(failed), "notVerified": int(unverified), "withVPN": with_vpn == "1", "complete": complete == "1"}, open(path, "w"), indent=2); open(path, "a").write("\n")
 EOF
 }
 trap record_run EXIT
@@ -40,7 +40,8 @@ nc_state() { scutil --nc list | grep "app.vayusetu.macos" | head -1 | sed -n 's/
 iface()    { route -n get default 2>/dev/null | awk '/interface:/{print $2}'; }
 resolver0(){ scutil --dns | awk '/nameserver\[0\]/{print $3; exit}'; }
 selection(){ plutil -extract protection-selection raw -o - "$PREFS" 2>/dev/null | base64 -d 2>/dev/null; }
-link()     { open "vayusetu://protection/$1/$2?token=$(cat "$HOME/Library/Application Support/VayuSetuVPN/link-token" 2>/dev/null)"; }
+link()     { local signed; signed="$(python3 "$(dirname "$0")/sign-link.py" "vayusetu://protection/$1/$2")" || { echo "cannot sign the link: start VayuSetu once so it creates its link key" >&2; return 65; }; open "$signed"; }
+link_or_stop() { link "$@" || exit 65; }
 waiting_for_approval() { systemextensionsctl list 2>/dev/null | grep -ci "waiting for user"; }
 wait_nc()  { local want="$1" limit="${2:-60}" t=0; while [ $t -lt "$limit" ]; do [ "$(nc_state)" = "$want" ] && return 0; [ "$(waiting_for_approval)" != "0" ] && return 2; sleep 2; t=$((t+2)); done; return 1; }
 v4()  { curl -4 -s --max-time 8 https://api64.ipify.org 2>/dev/null; }
@@ -82,13 +83,13 @@ INIT_NC=""; INIT_SEL=""; restored=0
 restore() {
   [ $restored = 1 ] && return; restored=1; trap - EXIT INT TERM
   say ""; say "Restoring the state found at the start (tunnel $INIT_NC, selection $INIT_SEL)"
-  link both off
+  local bad=0
+  link both off || bad=1
   wait_nc Disconnected 60
   # both/off stops the tunnel but keeps the saved choices, so put the choices back as found as well
-  sleep 2; link vpn off; sleep 2; link dns off
+  sleep 2; link vpn off || bad=1; sleep 2; link dns off || bad=1
   local tries=0; sleep 3
   while [ $tries -lt 8 ] && ! echo "$(selection)" | grep -q '"vpnEnabled":false' ; do sleep 2; tries=$((tries+1)); done
-  local bad=0
   [ "$(nc_state)" = "$INIT_NC" ] || { say "  MISMATCH tunnel is $(nc_state), was $INIT_NC"; bad=1; }
   echo "$(selection)" | grep -q '"vpnEnabled":false' && echo "$(selection)" | grep -q '"dnsEnabled":false' || { say "  MISMATCH saved selection is $(selection)"; bad=1; }
   [[ "$(iface)" == utun* ]] && { say "  MISMATCH default route still through $(iface)"; bad=1; }
@@ -96,6 +97,7 @@ restore() {
   if [ $bad = 0 ]; then say "RESTORED and verified independently: tunnel, saved selection, default route and resolver match the start"
   else say "RESTORE NOT VERIFIED. Stop. Nothing else was changed. See above; recovery steps are in Docs/Testing/Runtime-Security-Verification.md."; fail=$((fail+1)); fi
   say ""; say "Result: $pass passed, $fail failed, $nv not verified.   Evidence: $OUT"
+  [ $bad = 0 ] && [ $REACHED_END = 1 ] && COMPLETE=1
   record_run
   if [ $fail -gt 0 ]; then exit 1; fi; if [ $nv -gt 0 ]; then exit 2; fi; exit 0
 }
@@ -122,7 +124,7 @@ abort_if_approval() { if [ "$(waiting_for_approval)" != "0" ]; then say ""; say 
 
 # ---- 1. DNS only ---------------------------------------------------------------------------------------------------------------------------------
 say ""; say "1. DNS ONLY"
-t0=$SECONDS; link dns on; wait_nc Connected 90; rc=$?; abort_if_approval
+t0=$SECONDS; link_or_stop dns on; wait_nc Connected 90; rc=$?; abort_if_approval
 if [ $rc -ne 0 ]; then F "DNS-only tunnel did not reach Connected within 90 s"; exit 1; fi
 sleep 6; P "DNS-only tunnel connected in $((SECONDS-t0)) s"
 [ "$(resolver0)" = "198.18.0.2" ] && P "system resolver is VayuSetu's local DNS (198.18.0.2)" || F "system resolver is $(resolver0), expected 198.18.0.2"
@@ -144,12 +146,12 @@ if [ -n "$TP" ] && nettop -p "$TP" -L 1 -n -m tcp 2>/dev/null | grep -q "VayuSet
   note "tunnel process TCP remote ports seen: ${conns:-none yet}"
   echo "$conns" | grep -Eq ' (443|853)( |$)' && P "the tunnel's upstream connections use 443 (DoH) or 853 (DoT)" || NV "could not see upstream connections from the tunnel process"
 else NV "DNS transport: the tunnel process's sockets are not visible without root; plaintext port-53 absence on the wire is not proven (needs a packet capture)"; fi
-link both off; wait_nc Disconnected 60 || F "could not switch DNS-only off"; sleep 4
+link_or_stop both off; wait_nc Disconnected 60 || F "could not switch DNS-only off"; sleep 4
 
 if [ $WITH_VPN = 1 ]; then
 # ---- 2. VPN only ----------------------------------------------------------------------------------------------------------------------------------
 say ""; say "2. VPN ONLY (full tunnel)"
-t0=$SECONDS; link vpn on; wait_nc Connected 90; rc=$?; abort_if_approval
+t0=$SECONDS; link_or_stop vpn on; wait_nc Connected 90; rc=$?; abort_if_approval
 if [ $rc -ne 0 ]; then F "VPN did not reach Connected within 90 s"; exit 1; fi
 sleep 8; P "VPN connected in $((SECONDS-t0)) s"
 case "$(iface)" in utun*) P "default route goes through the tunnel ($(iface))";; *) F "VPN is connected but the default route is $(iface): traffic is not going through the tunnel";; esac
@@ -166,13 +168,13 @@ W="$(who)"
 if [ -z "$W" ]; then NV "VPN-only resolver identity could not be read"
 elif [ -n "$BW" ] && [ "$(prefix "$W")" = "$BWP" ]; then F "DNS LEAK on VPN only: the authoritative server sees the ISP's resolver ($BWP)"
 else P "VPN-only DNS does not reach the ISP's resolver (the authoritative server sees $(prefix "$W"))"; fi
-link vpn off; wait_nc Disconnected 60 || F "could not switch the VPN off"; sleep 4
+link_or_stop vpn off; wait_nc Disconnected 60 || F "could not switch the VPN off"; sleep 4
 case "$(iface)" in utun*) F "after the VPN was switched off the default route is still $(iface)";; *) P "after switching off, the default route is back to $(iface)";; esac
 [ "$(v4)" = "$B4" ] && P "after switching off, IPv4 egress is the baseline again" || F "after switching off, IPv4 egress is not the baseline"
 
 # ---- 3. VPN + DNS ---------------------------------------------------------------------------------------------------------------------------------
 say ""; say "3. VPN + DNS"
-t0=$SECONDS; link both on; wait_nc Connected 90; rc=$?; abort_if_approval
+t0=$SECONDS; link_or_stop both on; wait_nc Connected 90; rc=$?; abort_if_approval
 if [ $rc -ne 0 ]; then F "VPN + DNS did not reach Connected within 90 s"; exit 1; fi
 sleep 10; P "VPN + DNS connected in $((SECONDS-t0)) s"
 v4now="$(v4)"; [ -n "$v4now" ] && [ "$v4now" != "$B4" ] && P "IPv4 egress is the VPN's ($v4now), not the baseline" || F "VPN + DNS: IPv4 egress is '${v4now:-none}' (baseline $B4)"
@@ -201,9 +203,9 @@ open -a /Applications/VayuSetu.app; sleep 12
 pgrep -x VayuSetuVPN >/dev/null || { F "the app did not reopen"; exit 1; }
 sel="$(selection)"; echo "$sel" | grep -q '"vpnEnabled":true' && echo "$sel" | grep -q '"dnsEnabled":true' && [ "$(nc_state)" = "Connected" ] && P "the reopened app agrees with the running tunnel (selection VPN + DNS, tunnel Connected), and did not change it" || F "after reopening, the app's state ($sel) and the tunnel ($(nc_state)) disagree"
 for cycle in 1 2 3; do
-  link both off; wait_nc Disconnected 60 || { F "cycle $cycle: could not switch off"; break; }; sleep 3
+  link_or_stop both off; wait_nc Disconnected 60 || { F "cycle $cycle: could not switch off"; break; }; sleep 3
   case "$(iface)" in utun*) F "cycle $cycle: route still $(iface) after off";; esac
-  t0=$SECONDS; link both on; wait_nc Connected 90; rc=$?; abort_if_approval
+  t0=$SECONDS; link_or_stop both on; wait_nc Connected 90; rc=$?; abort_if_approval
   [ $rc -eq 0 ] || { F "cycle $cycle: did not reconnect within 90 s"; break; }
   e=""; for i in 1 2 3 4 5 6 7 8; do e="$(v4)"; [ -n "$e" ] && [ "$e" != "$B4" ] && break; sleep 2; done
   [ -n "$e" ] && [ "$e" != "$B4" ] && P "cycle $cycle: reconnected and carrying traffic after $((SECONDS-t0)) s (egress $e)" || F "cycle $cycle: reconnected but no protected egress after $((SECONDS-t0)) s"
@@ -216,4 +218,5 @@ NV "kill switch / fail-closed behaviour when the connection drops: showing it me
 NV "recovery after Wi-Fi loss, a network change, or sleep and wake: each needs the connection or the Mac to be interrupted"
 NV "recovery when the tunnel process itself dies: it runs as root, which this script is not"
 NV "network-filter blocking of a live connection: needs a rule created in the app; only the extension's activation is checked: $(systemextensionsctl list 2>/dev/null | grep 'app.vayusetu.macos.filter' | grep -c 'activated enabled') activated"
+REACHED_END=1
 exit 0

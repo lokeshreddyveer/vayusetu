@@ -10,7 +10,7 @@ sel() { plutil -extract protection-selection raw -o - "$PREFS" 2>/dev/null | bas
 iface() { route -n get default 2>/dev/null | awk '/interface:/{print $2}'; }
 dns0() { scutil --dns | awk '/nameserver\[0\]/{print $3; exit}'; }
 approval() { systemextensionsctl list 2>/dev/null | grep -i vayusetu | grep -ciE 'waiting for user|awaiting'; }
-link() { open "vayusetu://protection/$1/$2?token=$(cat "$HOME/Library/Application Support/VayuSetuVPN/link-token" 2>/dev/null)"; }
+link() { local signed; signed="$(python3 "$(dirname "$0")/sign-link.py" "vayusetu://protection/$1/$2")" || { echo "cannot sign the link: start VayuSetu once so it creates its link key" >&2; exit 65; }; open "$signed"; }
 utun_bytes() { local i; i="$(route -n get 1.1.1.1 2>/dev/null | awk '/interface:/{print $2}')"; case "$i" in utun*) netstat -ib -I "$i" 2>/dev/null | awk 'NR==2{print "in="$7" out="$10}';; *) echo "no-tunnel-route($i)";; esac; }
 ADDR="$(python3 -c "import socket;print(socket.getaddrinfo('api64.ipify.org',443,socket.AF_INET)[0][4][0])" 2>/dev/null)"
 NAMES=(www.wikipedia.org www.mozilla.org www.python.org www.gnu.org www.kernel.org www.debian.org www.apache.org www.openbsd.org www.eff.org www.w3.org www.ietf.org www.iana.org)

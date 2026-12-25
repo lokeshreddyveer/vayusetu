@@ -165,7 +165,7 @@ import SwiftUI
             if flows.count > Self.maximumShown { flows.removeFirst(flows.count - Self.maximumShown) }
         }
         if first {
-            if let d = await ask({ $0.rules(reply: $1) }), let r = try? JSONDecoder().decode([NetRule].self, from: d) { rules = r }
+            if let d = await ask({ $0.rules(reply: $1) }), let r = try? JSONDecoder().decode([NetRule].self, from: d) { rules = r; confirmedRules = r }
             if let d = await ask({ $0.settings(reply: $1) }), let s = try? JSONDecoder().decode(FilterSettings.self, from: d) { settings = s }
             if let d = await ask({ $0.lists(reply: $1) }), let l = try? JSONDecoder().decode([NetList].self, from: d) { lists = l }
             loadProfiles()
@@ -194,13 +194,33 @@ import SwiftUI
     func addRule(_ rule: NetRule) { push(rules + [rule]) }
     func removeRules(_ ids: Set<UUID>) { push(rules.filter { !ids.contains($0.id) }) }
     func setAction(_ id: UUID, _ action: NetAction) { push(rules.map { var r = $0; if r.id == id { r.action = action }; return r }) }
+    /// The rules the filter last accepted or reported, and a counter so a late answer about an older change cannot overwrite a newer one.
+    private var confirmedRules: [NetRule] = []
+    private var rulePushGeneration = 0
     private func push(_ new: [NetRule]) {
-        rules = new
-        Task { _ = await tell { proxy, reply in proxy.setRules((try? JSONEncoder().encode(new)) ?? Data("[]".utf8), reply: reply) } }
+        rules = new; rulePushGeneration += 1
+        let generation = rulePushGeneration
+        Task {
+            let accepted = await tell { proxy, reply in proxy.setRules((try? JSONEncoder().encode(new)) ?? Data("[]".utf8), reply: reply) }
+            guard generation == rulePushGeneration else { return }
+            if accepted { confirmedRules = new; return }
+            // Refused or unanswered: show the rules the filter really holds instead of a change that did not happen.
+            if let d = await ask({ $0.rules(reply: $1) }), let r = try? JSONDecoder().decode([NetRule].self, from: d) { confirmedRules = r }
+            guard generation == rulePushGeneration else { return }
+            rules = confirmedRules
+            if activeProfile != nil { activeProfile = nil; UserDefaults.standard.removeObject(forKey: "network-active-profile") }   // the filter no longer matches the profile
+            message = "That rule change was not saved by the network filter."
+        }
     }
     func update(settings new: FilterSettings) {
         settings = new
-        Task { _ = await tell { proxy, reply in proxy.setSettings((try? JSONEncoder().encode(new)) ?? Data(), reply: reply) } }
+        Task {
+            let accepted = await tell { proxy, reply in proxy.setSettings((try? JSONEncoder().encode(new)) ?? Data(), reply: reply) }
+            guard !accepted else { return }
+            // The filter refused or did not answer: show what it actually holds instead of a change that did not happen.
+            if let d = await ask({ $0.settings(reply: $1) }), let s = try? JSONDecoder().decode(FilterSettings.self, from: d) { settings = s }
+            message = "That setting was not saved by the network filter."
+        }
     }
     /// An answer with a chosen scope and duration, for example "block this domain for an hour".
     func answer(_ question: PendingQuestion, allow: Bool, scope: AlertScope, lifetime: AlertLifetime) {
@@ -957,6 +977,7 @@ struct MacNetwork: View {
         guard NetRuleEngine.isValidDestination(rule.host) else { client.message = "That destination is not a name, address, wildcard, address block or range."; return }
         guard rule.port == "*" || UInt16(rule.port) != nil else { client.message = "A port is a number from 1 to 65535, or *."; return }
         let group = (rule.group ?? "").trimmingCharacters(in: .whitespaces)
+        guard group.count <= 200 else { client.message = "A group name can be at most 200 characters."; return }
         rule.group = group.isEmpty || group == "Default" ? nil : group
         rule.expires = expiry.seconds.map { Date().addingTimeInterval($0) }
         if scheduleOn {

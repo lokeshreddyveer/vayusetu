@@ -50,11 +50,15 @@ final class VayuFilterProvider: NEFilterDataProvider {
         var valid = false
         var parent: String?
         var appleSigned = false
+        var bundled = false
+        var path = ""
         if let token = flow.sourceAppAuditToken, token.count == MemoryLayout<audit_token_t>.size {
             let pid = token.withUnsafeBytes { $0.load(fromByteOffset: 20, as: Int32.self) }     // audit_token_t.val[5]
             var buffer = [CChar](repeating: 0, count: 4096)
-            if pid > 0, proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 { name = (String(cString: buffer) as NSString).lastPathComponent }
-            if let details = AppIdentity.details(token) { app = details.identifier; team = details.team; valid = details.valid; appleSigned = details.appleSigned } else { app = name }
+            // The path is looked up by the audit token, not the bare pid, so it is the path of the same process whose signature is checked below.
+            var auditToken = token.withUnsafeBytes { $0.load(as: audit_token_t.self) }
+            if pid > 0, proc_pidpath_audittoken(&auditToken, &buffer, UInt32(buffer.count)) > 0 { path = String(cString: buffer); name = (path as NSString).lastPathComponent }
+            if let details = AppIdentity.details(token) { app = details.identifier; team = details.team; valid = details.valid; appleSigned = details.appleSigned; bundled = details.bundled } else { app = name }
             if name == "unknown" { name = app }
             parent = AppIdentity.parentName(of: pid)
         }
@@ -68,11 +72,11 @@ final class VayuFilterProvider: NEFilterDataProvider {
         }
         let proto: String
         switch flow.socketProtocol { case IPPROTO_TCP: proto = "TCP"; case IPPROTO_UDP: proto = "UDP"; case let other: proto = "IP \(other)" }
-        return FlowInfo(app: app, appName: name, host: host.isEmpty ? "unknown" : NetRuleEngine.normalise(host), port: port, proto: proto, outbound: flow.direction != .inbound, team: team, valid: valid, parent: parent, appleSigned: appleSigned, remoteAddress: remoteAddress)
+        return FlowInfo(app: app, appName: name, host: host.isEmpty ? "unknown" : NetRuleEngine.normalise(host), port: port, proto: proto, outbound: flow.direction != .inbound, team: team, valid: valid, parent: parent, appleSigned: appleSigned, bundled: bundled, path: path, remoteAddress: remoteAddress)
     }
 }
 
-struct FlowInfo { var app: String, appName: String, host: String, port: String, proto: String, outbound: Bool; var team: String? = nil; var valid = true; var parent: String? = nil; var appleSigned = false; var remoteAddress: String? = nil }
+struct FlowInfo { var app: String, appName: String, host: String, port: String, proto: String, outbound: Bool; var team: String? = nil; var valid = true; var parent: String? = nil; var appleSigned = false; var bundled = false; var path = ""; var remoteAddress: String? = nil }
 
 /// All the filter's state, behind one lock: the rules, the settings, the recent connections and the connections waiting for an answer.
 final class FilterStore {
@@ -90,7 +94,10 @@ final class FilterStore {
     private var settings = FilterSettings()
     private var flows: [FlowRecord] = []
     private var nextID: Int64 = 1
-    private struct Waiting { var flow: NEFilterFlow; var question: PendingQuestion; var timer: DispatchSourceTimer? }
+    private struct Waiting { var flow: NEFilterFlow; var question: PendingQuestion; var timer: DispatchSourceTimer?; var who: String }
+    /// One answer covers one program, not one name: the identifier, the team that signed it and whether the signature holds. A program that only
+    /// claims another's identifier (ad hoc, another team, broken signature) neither inherits its answer nor is released with its question.
+    private static func who(_ info: FlowInfo) -> String { "\(info.app)|\(info.team ?? "")|\(info.valid)" }
     private var waiting: [Int64: Waiting] = [:]
     private let maximumFlows = 5000
     private var teams: [String: String] = [:]          // the signer first seen for each app, to notice a change
@@ -190,11 +197,11 @@ final class FilterStore {
         if settings.mode == .blockAll { return finish(flow, info, .block, rule: nil, list: nil) }
         // Explicit rules always precede system trust. A signing identifier is
         // chosen by the developer and is not proof that Apple signed a process.
-        let trusted = settings.allowAppleSigned && info.valid && info.appleSigned && AppleSignedTrust.isTrustedByDefault(appName: info.appName, identifier: info.app)
+        let trusted = settings.allowAppleSigned && info.valid && info.appleSigned && AppleSignedTrust.isTrustedByDefault(appName: info.appName, identifier: info.app, path: info.path, bundled: info.bundled)
         if trusted && (settings.mode == .passive || (settings.defaultAction == .allow && settings.askPolicy == .newApplication)) { return finish(flow, info, .allow, rule: nil, list: nil) }
         if !info.outbound { return finish(flow, info, settings.inboundAction ?? settings.defaultAction, rule: nil, list: nil) }
         if settings.mode == .passive {
-            if settings.passiveCreatesRules && !hasApplicationRule(for: info.app) && rules.count < 5000 {
+            if settings.passiveCreatesRules && !hasApplicationRule(for: info) && rules.count < 5000 {
                 var rule = NetRule(app: info.app, host: "*", port: "*", action: settings.passiveAction, note: "Passive mode"); rule.group = "Passive"
                 rules.append(rule); saveLocked()
                 return finish(flow, info, settings.passiveAction, rule: rule.id, list: nil)
@@ -205,8 +212,8 @@ final class FilterStore {
             // Nobody can be asked (VayuSetu is closed, has not opened yet after login, or lost its connection to the filter). Sockets are never left
             // paused with nobody able to answer them; the person's own setting decides, and the decision is listed, counted and shown.
             if !clientAvailable() { return unattendedLocked(flow, info) }
-            if settings.askPolicy == .newApplication, let session = sessionDecisions[info.app] { return finish(flow, info, session, rule: nil, list: nil) }
-            if settings.askPolicy == .everyConnection || !hasApplicationRule(for: info.app) { return askLocked(flow, info) }
+            if settings.askPolicy == .newApplication, let session = sessionDecisions[Self.who(info)] { return finish(flow, info, session, rule: nil, list: nil) }
+            if settings.askPolicy == .everyConnection || !hasApplicationRule(for: info) { return askLocked(flow, info) }
         }
         return finish(flow, info, decision.action, rule: nil, list: nil)
     }
@@ -223,9 +230,10 @@ final class FilterStore {
         return finish(flow, info, action, rule: nil, list: nil, reason: Self.unattendedReason)
     }
     static let unattendedReason = "VayuSetu could not ask"
-    private func hasApplicationRule(for app: String) -> Bool {
+    private func hasApplicationRule(for info: FlowInfo) -> Bool {
         rules.contains { rule in
-            NetRuleEngine.isActive(rule, now: Date(), settings: settings) && rule.app == app && rule.host == "*" && rule.port == "*"
+            NetRuleEngine.isActive(rule, now: Date(), settings: settings) && rule.app == info.app && rule.host == "*" && rule.port == "*"
+                && (rule.team == nil || (rule.team == info.team && info.valid)) && (rule.parent == nil || rule.parent == info.parent)
         }
     }
     /// Records the decision and turns it into the verdict. An allowed connection is handed over for byte counting only when that is switched on.
@@ -285,22 +293,22 @@ final class FilterStore {
             fallback.setEventHandler { [weak self] in self?.resolve(id, settings: nil, remember: false, timedOut: true) }
             fallback.resume(); timer = fallback
         }
-        waiting[id] = Waiting(flow: flow, question: question, timer: timer)
+        waiting[id] = Waiting(flow: flow, question: question, timer: timer, who: Self.who(info))
         return .pause()
     }
     /// Answers a waiting connection. `allow == nil` means the question timed out and the default action applies.
     @discardableResult func resolve(_ id: Int64, settings answer: Bool?, remember: Bool, rule chosen: NetRule? = nil, timedOut: Bool = false) -> Bool {
         lock.lock()
-        guard let seed = waiting[id]?.question else { lock.unlock(); return false }
+        guard let seed = waiting[id]?.question, let seedWho = waiting[id]?.who else { lock.unlock(); return false }
         // In balanced mode one user decision applies to all sockets from the
         // same app that arrived while the alert was on screen.
         let ids = self.settings.askPolicy == .everyConnection
             ? [id]
-            : waiting.filter { $0.value.question.app == seed.app }.map(\.key)
+            : waiting.filter { $0.value.who == seedWho }.map(\.key)
         let items = ids.compactMap { waiting.removeValue(forKey: $0) }
         let action: NetAction = timedOut ? self.settings.defaultAction : ((answer ?? true) ? .allow : .block)
         auditLocked("user", timedOut ? "connection.timeout" : "connection.decided", "app=\(seed.app),action=\(action.rawValue),count=\(items.count)")
-        if !timedOut { sessionDecisions[seed.app] = action }
+        if !timedOut { sessionDecisions[seedWho] = action }
         if !timedOut, var chosen, rules.count < 5000 {
             chosen.app = seed.app; chosen.action = action
             rules.append(chosen); saveLocked()
@@ -383,6 +391,7 @@ final class FilterService: NSObject, NSXPCListenerDelegate, VayuFilterXPC {
     private let encoder = JSONEncoder(), decoder = JSONDecoder()
     private let clientsLock = NSLock()
     private var clientCount = 0
+    private var registeredClients = Set<ObjectIdentifier>()
     var hasConnectedClient: Bool { clientsLock.lock(); defer { clientsLock.unlock() }; return clientCount > 0 }
 
     private var everAccepted = false
@@ -416,50 +425,63 @@ final class FilterService: NSObject, NSXPCListenerDelegate, VayuFilterXPC {
             self.scheduleRetry()
         }
     }
+    /// Called first by every XPC method: the system delivers a method call only from a peer that met the signing requirement.
+    private func noteClient() {
+        guard let connection = NSXPCConnection.current() else { return }
+        clientsLock.lock(); defer { clientsLock.unlock() }
+        if registeredClients.insert(ObjectIdentifier(connection)).inserted { clientCount += 1; everAccepted = true }
+    }
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.setCodeSigningRequirement(FilterNames.clientRequirement)
         connection.exportedInterface = NSXPCInterface(with: VayuFilterXPC.self)
         connection.exportedObject = self
-        clientsLock.lock(); clientCount += 1; everAccepted = true; clientsLock.unlock()
+        // A connection only counts as the app once it has sent a message that passed the signing requirement; a process that merely
+        // connects and stays silent must not make the filter believe someone can answer questions.
+        let identity = ObjectIdentifier(connection)
         connection.invalidationHandler = { [weak self] in
             guard let self else { return }
-            self.clientsLock.lock(); self.clientCount = max(0, self.clientCount - 1)
-            let disconnected = self.clientCount == 0
+            self.clientsLock.lock()
+            let counted = self.registeredClients.remove(identity) != nil
+            if counted { self.clientCount = max(0, self.clientCount - 1) }
+            let disconnected = counted && self.clientCount == 0
             self.clientsLock.unlock()
             if disconnected { self.store.releaseAll() }
         }
         connection.resume()
         return true
     }
-    func recentFlows(after id: Int64, reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.recent(after: id))) ?? Data("[]".utf8)) }
-    func rules(reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.currentRules())) ?? Data("[]".utf8)) }
-    func setRules(_ data: Data, reply: @escaping (Bool) -> Void) {
+    func recentFlows(after id: Int64, reply: @escaping (Data) -> Void) { noteClient(); reply((try? encoder.encode(store.recent(after: id))) ?? Data("[]".utf8)) }
+    func rules(reply: @escaping (Data) -> Void) { noteClient(); reply((try? encoder.encode(store.currentRules())) ?? Data("[]".utf8)) }
+    func setRules(_ data: Data, reply: @escaping (Bool) -> Void) { noteClient();
         guard data.count < 4_000_000, let rules = try? decoder.decode([NetRule].self, from: data), rules.count <= 5_000, rules.allSatisfy(NetRuleEngine.isValidRule) else { reply(false); return }
         store.setRules(rules); reply(true)
     }
-    func settings(reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.currentSettings())) ?? Data()) }
-    func setSettings(_ data: Data, reply: @escaping (Bool) -> Void) {
-        guard let settings = try? decoder.decode(FilterSettings.self, from: data) else { reply(false); return }
+    func settings(reply: @escaping (Data) -> Void) { noteClient(); reply((try? encoder.encode(store.currentSettings())) ?? Data()) }
+    func setSettings(_ data: Data, reply: @escaping (Bool) -> Void) { noteClient();
+        guard var settings = try? decoder.decode(FilterSettings.self, from: data) else { reply(false); return }
+        // Values outside what the app offers are refused, not cut: a group name cut short would silently stop matching.
+        if let groups = settings.disabledGroups, groups.count > 100 || groups.contains(where: { $0.count > 200 }) { reply(false); return }
+        settings.askTimeout = min(max(settings.askTimeout, 5), 120)                    // the app offers 5...120 seconds
         store.setSettings(settings); reply(true)
     }
-    func pending(reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.pendingQuestions())) ?? Data("[]".utf8)) }
-    func answer(_ id: Int64, allow: Bool, remember: Bool, reply: @escaping (Bool) -> Void) { reply(store.resolve(id, settings: allow, remember: remember)) }
-    func answerWithRule(_ id: Int64, allow: Bool, rule: Data, reply: @escaping (Bool) -> Void) {
+    func pending(reply: @escaping (Data) -> Void) { noteClient(); reply((try? encoder.encode(store.pendingQuestions())) ?? Data("[]".utf8)) }
+    func answer(_ id: Int64, allow: Bool, remember: Bool, reply: @escaping (Bool) -> Void) { noteClient(); reply(store.resolve(id, settings: allow, remember: remember)) }
+    func answerWithRule(_ id: Int64, allow: Bool, rule: Data, reply: @escaping (Bool) -> Void) { noteClient();
         reply(store.resolve(id, settings: allow, remember: false, rule: (try? decoder.decode(NetRule.self, from: rule)).flatMap { NetRuleEngine.isValidRule($0) ? $0 : nil }))
     }
-    func clearFlows(reply: @escaping (Bool) -> Void) { store.clearFlows(); reply(true) }
-    func lists(reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.currentLists())) ?? Data("[]".utf8)) }
-    func setLists(_ data: Data, reply: @escaping (Bool) -> Void) {
+    func clearFlows(reply: @escaping (Bool) -> Void) { noteClient(); store.clearFlows(); reply(true) }
+    func lists(reply: @escaping (Data) -> Void) { noteClient(); reply((try? encoder.encode(store.currentLists())) ?? Data("[]".utf8)) }
+    func setLists(_ data: Data, reply: @escaping (Bool) -> Void) { noteClient();
         guard data.count < 60_000_000, let lists = try? decoder.decode([NetList].self, from: data), lists.count <= 50,
               lists.allSatisfy({ list in list.entries.count <= NetList.maximumEntries && (list.source.map { text in URL(string: text).map { $0.scheme?.lowercased() == "https" && $0.user == nil && $0.password == nil } ?? false } ?? true) }) else { reply(false); return }
         store.setLists(Array(lists.prefix(50))); reply(true)
     }
-    func usage(reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.currentUsage())) ?? Data("{}".utf8)) }
-    func audit(reply: @escaping (Data) -> Void) { reply((try? encoder.encode(store.currentAudit())) ?? Data("[]".utf8)) }
+    func usage(reply: @escaping (Data) -> Void) { noteClient(); reply((try? encoder.encode(store.currentUsage())) ?? Data("{}".utf8)) }
+    func audit(reply: @escaping (Data) -> Void) { noteClient(); reply((try? encoder.encode(store.currentAudit())) ?? Data("[]".utf8)) }
 }
 
 /// Who an app is, from its code signature: the identifier, the team that signed it, and whether the signature is valid.
-struct AppDetails { var identifier: String; var team: String?; var valid: Bool; var appleSigned: Bool }
+struct AppDetails { var identifier: String; var team: String?; var valid: Bool; var appleSigned: Bool; var bundled = false }
 
 enum AppIdentity {
     private static let logger = Logger(subsystem: "app.vayusetu.macos.filter", category: "identity")
@@ -481,7 +503,10 @@ enum AppIdentity {
         var appleRequirement: SecRequirement?
         let appleSigned = SecRequirementCreateWithString("anchor apple" as CFString, [], &appleRequirement) == errSecSuccess &&
             appleRequirement.map { SecCodeCheckValidity(guest, [], $0) == errSecSuccess } == true
-        let found = AppDetails(identifier: identifier, team: dictionary[kSecCodeInfoTeamIdentifier as String] as? String, valid: valid, appleSigned: appleSigned)
+        // A real app bundle has its Info.plist sealed into the signature; a tool copied into a folder named like an app does not.
+        let plist = dictionary[kSecCodeInfoPList as String] as? [String: Any]
+        let bundled = plist?["CFBundlePackageType"] as? String == "APPL" && plist?["CFBundleIdentifier"] as? String == identifier
+        let found = AppDetails(identifier: identifier, team: dictionary[kSecCodeInfoTeamIdentifier as String] as? String, valid: valid, appleSigned: appleSigned, bundled: bundled)
         lock.lock(); if cache.count > 800 { cache.removeAll() }; cache[token] = found; lock.unlock()
         return found
     }

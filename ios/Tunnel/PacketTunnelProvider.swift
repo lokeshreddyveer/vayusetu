@@ -24,6 +24,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        // A Debug UI-test run hands its storage context to the tunnel through the saved configuration; otherwise this does nothing.
+        StorageContext.adopt(from: (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
         guard let token = lifecycle.begin(completionHandler) else { completionHandler(AppIssue(message: "Tunnel startup is already active.")); return }
         DispatchQueue.global(qos: .userInitiated).async {
             var phase = TunnelStartupEvent.Stage.loadingSecret

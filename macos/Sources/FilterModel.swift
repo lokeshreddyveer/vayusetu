@@ -292,11 +292,15 @@ struct PendingQuestion: Codable, Identifiable, Hashable {
 /// Chooses the rule that applies to a connection. The most specific rule wins; at equal specificity a block beats an allow.
 /// Specificity counts: a named app (2), a destination host (exact address 3, a domain, wildcard or address range 2), a port (1), a direction (1).
 enum NetRuleEngine {
+    /// Process and bundle names are shown and stored as text: spaces are normal ("Google Chrome"), control characters and line breaks are not.
+    static func isPlainName(_ text: String) -> Bool {
+        !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) } && !text.trimmingCharacters(in: .whitespaces).isEmpty
+    }
     static func isValidRule(_ rule: NetRule) -> Bool {
-        guard !rule.app.isEmpty, rule.app.count <= 256, rule.app == "*" || rule.app.allSatisfy({ $0.isASCII && !$0.isWhitespace }),
+        guard !rule.app.isEmpty, rule.app.count <= 256, rule.app == "*" || isPlainName(rule.app),
               isValidDestination(rule.host), rule.port == "*" || (Int(rule.port).map { (1...65535).contains($0) } ?? false) else { return false }
         if let team = rule.team, team.count > 64 || team.contains(where: { $0.isWhitespace }) { return false }
-        if let parent = rule.parent, parent.isEmpty || parent.count > 256 || parent.contains(where: { $0.isWhitespace }) { return false }
+        if let parent = rule.parent, parent.isEmpty || parent.count > 256 || !isPlainName(parent) { return false }
         return true
     }
     /// A rule counts only if it has not expired, its group is switched on, and the current time is inside its schedule (if it has one).
@@ -387,7 +391,7 @@ enum NetRuleEngine {
     static func isExempt(app: String, host: String, team: String? = nil, valid: Bool = false) -> Bool {
         if valid && team == FilterNames.team && (app == "app.vayusetu" || app.hasPrefix("app.vayusetu.")) { return true }
         let h = normalise(host)
-        return h == "localhost" || h == "::1" || (isAddress(h) && h.hasPrefix("127."))
+        return h == "localhost" || h == "::1" || (isAddress(h) && (h.hasPrefix("127.") || h.hasPrefix("::ffff:127.")))
     }
 }
 
@@ -517,7 +521,8 @@ enum NetListParser {
         // A span "first-last" whose first number differs between the two ends covers many networks.
         let ends = name.split(separator: "-", omittingEmptySubsequences: false)
         if ends.count == 2, NetRuleEngine.isAddress(String(ends[0])), NetRuleEngine.isAddress(String(ends[1])) {
-            let lead: (Substring) -> Substring = { $0.split(whereSeparator: { $0 == "." || $0 == ":" }).first ?? "" }
+            // For an IPv6 end the first group can be empty ("::1"), so empty groups are kept; for IPv4 it is the first number.
+            let lead: (Substring) -> Substring = { $0.contains(":") ? ($0.split(separator: ":", omittingEmptySubsequences: false).first ?? "") : ($0.split(separator: ".").first ?? "") }
             return lead(ends[0]) != lead(ends[1])
         }
         return false
@@ -572,6 +577,7 @@ struct NetListIndex {
             var side = list.kind == .block ? block : allow
             for entry in list.entries.prefix(NetList.maximumEntries) {
                 let e = NetRuleEngine.normalise(entry)
+                if list.kind == .block, NetListParser.isOverWide(e) { continue }          // a list saved before the over-wide rule existed
                 if e.contains("*") || e.contains("/") || AddressRange(e) != nil { if side.patterns.count < 5000 { side.patterns.append((e, id)) } }
                 else if NetRuleEngine.isAddress(e) { let k = Self.hash(e); if side.addresses[k] == nil { side.addresses[k] = id } }
                 else { let k = Self.hash(e); if side.names[k] == nil { side.names[k] = id } }
@@ -623,20 +629,58 @@ struct NetListIndex {
 enum AppleSignedTrust {
     private static let tools: Set<String> = ["curl", "wget", "osascript", "osacompile", "python", "ruby", "perl", "php", "lua", "tclsh", "wish", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "rsync",
                                              "ftp", "telnet", "nscurl", "swift", "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "node", "java", "jshell",
-                                             "openssl", "git", "dig", "nslookup", "host", "expect", "tftp", "hdiutil", "ldapsearch", "snmpget", "snmpwalk", "xmllint", "swift-frontend"]
+                                             "openssl", "ipptool", "xsltproc", "plistbuddy", "miniterm", "osaapplet", "getty", "slapd", "natpmpd", "ntalkd", "git", "gh", "pip", "gem", "irb", "xcodebuild", "lldb", "pwsh", "dig", "nslookup", "host", "expect", "tftp", "hdiutil", "ldapsearch", "snmpget", "snmpwalk", "xmllint", "swift-frontend"]
+    /// Whole families of tools that differ only in a suffix: ldapsearch/ldapmodify, snmpget/snmpset, ssh*/sftp*, mount_ftp/mount_url, ftp/tftp, java*.
+    private static let toolPrefixes = ["ldap", "snmp", "ssh", "sftp", "mount_", "ftp", "tftp", "java", "git-remote"]
+    private static func isTool(_ text: String) -> Bool {
+        let name = stripped(text)
+        return tools.contains(name) || toolPrefixes.contains { name.hasPrefix($0) }
+    }
     private static func stripped(_ text: String) -> String {
         var name = text.lowercased()
         while let last = name.last, last.isNumber || last == "." { name.removeLast() }
         return name
     }
-    /// Command-line tools that Apple signs can still be driven by anyone, so they are judged by name and by signing identifier ("com.apple.curl").
-    static func isTrustedByDefault(appName: String, identifier: String = "") -> Bool {
-        if tools.contains(stripped(appName)) { return false }
-        if let last = identifier.split(separator: ".").last {
-            let word = stripped(String(last))
-            if tools.contains(word) || word.hasPrefix("git-remote") { return false }
+    /// Daemons that live in /usr/sbin next to the command-line tools and need to reach the network on their own.
+    private static let systemDaemons: Set<String> = ["mDNSResponder", "mDNSResponderHelper", "ocspd", "sntpd", "securityd", "syslogd", "cfprefsd", "notifyd", "distnoted", "smbd", "netbiosd", "cupsd"]
+    /// Where an Apple-signed program has to run from to be trusted without asking: an app or XPC service bundle's own executable, a daemon in
+    /// /usr/libexec or /System, or one of the few named daemons in /usr/sbin. Apple also signs command-line tools in /usr/bin, /bin, /sbin,
+    /// /usr/sbin, the Xcode and Command Line Tools folders and language runtimes (ping, tcpdump, installer, ssh-keyscan, javac, git, ...): anyone
+    /// can aim those at any address, and a list of their names is never complete, so by location they are never trusted without asking.
+    /// The path comes from the running process, so renaming or copying a tool elsewhere changes neither this nor its signing identifier.
+    static func isSystemLocation(_ path: String, bundled: Bool = false) -> Bool {
+        guard path.hasPrefix("/"), !path.contains("/../") else { return false }
+        // The cryptex volume can show up under its mount path; Safari and WebKit live there. Every other path on /System/Volumes is a way round the checks below.
+        for mount in ["/System/Volumes/Preboot/Cryptexes/OS/", "/System/Volumes/Preboot/Cryptexes/App/"] where path.hasPrefix(mount) {
+            return isSystemLocation("/" + path.dropFirst(mount.count), bundled: bundled)
         }
-        if stripped(appName).hasPrefix("git-remote") { return false }
+        if path.hasPrefix("/System/Volumes/") { return false }
+        if path.hasPrefix("/usr/libexec/") { return !path.hasPrefix("/usr/libexec/cups/") }   // CUPS backends take a destination from whoever calls them
+        if path.hasPrefix("/usr/sbin/") { return systemDaemons.contains((path as NSString).lastPathComponent) }
+        for tools in ["/usr/bin/", "/bin/", "/sbin/", "/usr/sbin/", "/Developer/", "/CommandLineTools/", ".fs/"] where path.contains(tools) { return false }
+        // Only places the system protects (SIP) are trusted for what they contain. An app bundle anywhere else is trusted for its own main
+        // executable only, so a tool copied into a folder made to look like an app (/tmp/X.app/Contents/MacOS/ping) is not.
+        if path.hasPrefix("/System/Library/") || path.hasPrefix("/System/Applications/") || path.hasPrefix("/System/Cryptexes/") || path.hasPrefix("/Library/Apple/") { return true }
+        return bundled && isMainExecutable(path)
+    }
+    /// `.../Name.app/Contents/MacOS/Name`: the program a bundle is named after. The folder name is chosen by whoever made the copy, so this alone proves
+    /// nothing: `bundled` must also be true, meaning the signature itself seals an app bundle's Info.plist whose identifier is the signing identifier.
+    private static func isMainExecutable(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard parts.count >= 4, parts[parts.count - 2] == "MacOS", parts[parts.count - 3] == "Contents" else { return false }
+        let bundle = parts[parts.count - 4]
+        guard bundle.hasSuffix(".app") else { return false }
+        return String(bundle.dropLast(4)) == parts[parts.count - 1]
+    }
+    /// Command-line tools that Apple signs can still be driven by anyone, so they are also judged by name and by signing identifier ("com.apple.curl").
+    /// The caller has already confirmed through the running process's code signature (an "anchor apple" check on its audit token) that Apple signed it.
+    /// Automatic trust is further limited to Apple's own signing-identifier namespace (of the Apple-signed programs under /bin, /sbin, /usr and /System that
+    /// were checked, all but tclsh use a com.apple. identifier) and, when the path is known, to the system locations above.
+    static func isTrustedByDefault(appName: String, identifier: String = "", path: String? = nil, bundled: Bool = false) -> Bool {
+        if let path, !isSystemLocation(path, bundled: bundled) { return false }
+        if !identifier.isEmpty && !identifier.hasPrefix("com.apple.") { return false }
+        if isTool(appName) { return false }
+        if let last = identifier.split(separator: ".").last(where: { !$0.allSatisfy(\.isNumber) }), isTool(String(last)) { return false }
         return true
     }
 }

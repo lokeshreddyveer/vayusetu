@@ -34,7 +34,7 @@ step() { # step <name> <command...>: PASS when the command exits 0; its output t
 
 say "VayuSetu release verification   $(date '+%Y-%m-%d %H:%M:%S')"
 say "Developer directory: $DEVELOPER_DIR   (the system's own setting is $(env -u DEVELOPER_DIR xcode-select -p 2>/dev/null); this script does not depend on it)"
-say "Source: $(git rev-parse --short HEAD 2>/dev/null) $(git diff --quiet 2>/dev/null && echo clean || echo 'with uncommitted changes')"
+say "Source: $(git rev-parse --short HEAD 2>/dev/null) $([ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean || echo 'with uncommitted or untracked changes')"
 say ""
 
 # ---- version configuration (fast, no compile) ----
@@ -44,6 +44,7 @@ step "no unreachable dialogs in any screen (a confirmation nothing can open)" py
 step "no force unwraps or force-try that input can reach" python3 ios/scripts/check-unwraps.py
 step "no animation that runs forever or cannot pause" python3 ios/scripts/check-animations.py
 step "no test or diagnostic launch arguments outside debug builds" python3 ios/scripts/check-debug-hooks.py
+step "the app and every extension carry a valid privacy manifest" python3 ios/scripts/check-privacy-manifests.py
 step "no closures stored in the SwiftUI environment" python3 ios/scripts/check-env-closures.py
 step "build status document matches the versions and recorded runs" python3 ios/scripts/build-status.py --check
 say ""
@@ -52,10 +53,11 @@ say ""
 if [ $SKIP_BUILD -eq 1 ]; then skip "core package tests, Go tests, DNS runtime checks, Mac type check"; else
   step "core package tests (all, zero failures)" bash -c 'cd Packages/VayuSetuCore && out=$(swift test 2>&1); echo "$out" | tail -3; echo "$out" | grep -q "Test Suite .All tests. passed" && ! echo "$out" | grep -q "error:"'
   step "Go DNS filter tests" bash -c 'cd ios/Vendor/wireguard-apple/Sources/WireGuardKitGo && "$GOROOT/bin/go" test -count=1 .'
-  step "Go formatting (the files this project added)" bash -c 'cd ios/Vendor/wireguard-apple/Sources/WireGuardKitGo && [ -z "$("$GOROOT/bin/gofmt" -l dnsrebinding.go dnsrebinding_test.go dnsstats.go dnsstats_test.go dnsdomains.go)" ]'
-  FIXTURE="$(mktemp -t vs-rules)"; trap 'rm -f "$FIXTURE"' EXIT
-  step "DNS runtime checks (Swift)" env VS_RULE_FIXTURE="$FIXTURE" bash -c 'cd ios && SDK=$(xcrun --sdk macosx --show-sdk-path) && mkdir -p build/module-cache && xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache Sources/Core.swift Sources/DNSOverTLS.swift Sources/Secrets.swift Sources/RoutePolicy.swift Tunnel/DNSOnlyRuntime.swift Tests/DNSOnlyTests.swift -o build/dns-only-tests -framework Security -framework Network -framework NetworkExtension 2>/dev/null && ./build/dns-only-tests | grep -q "checks passed"'
-  step "the Go filter reads the rule file the app writes (Swift writer, Go reader; a skipped test is a failure)" bash -c 'cd ios/Vendor/wireguard-apple/Sources/WireGuardKitGo && VS_RULE_FIXTURE="$1" "$GOROOT/bin/go" test -count=1 -v -run TestSwiftSnapshot . | grep -q -- "--- PASS: TestSwiftSnapshot"' _ "$FIXTURE"
+  step "Go formatting (the files this project added)" bash -c 'cd ios/Vendor/wireguard-apple/Sources/WireGuardKitGo && [ -z "$("$GOROOT/bin/gofmt" -l dns*.go)" ]'
+  step "Go dependency and reachable-vulnerability scan (the plain govulncheck run gates; needs the network)" bash ios/scripts/security-scan.sh
+  FIXTURE="$(mktemp -t vs-rules)"; FIXTURE2="$(mktemp -t vs-rules-v2)"; FIXTURE3="$(mktemp -t vs-rules-v3)"; trap 'rm -f "$FIXTURE" "$FIXTURE2" "$FIXTURE3"' EXIT
+  step "DNS runtime checks (Swift)" env VS_RULE_FIXTURE="$FIXTURE" VS_RULE_FIXTURE_V2="$FIXTURE2" VS_RULE_FIXTURE_V3="$FIXTURE3" bash -c 'cd ios && SDK=$(xcrun --sdk macosx --show-sdk-path) && mkdir -p build/module-cache && xcrun swiftc -swift-version 5 -sdk "$SDK" -module-cache-path build/module-cache Sources/Core.swift Sources/DNSOverTLS.swift Sources/Secrets.swift Sources/RoutePolicy.swift Tunnel/DNSOnlyRuntime.swift Tests/DNSOnlyTests.swift -o build/dns-only-tests -framework Security -framework Network -framework NetworkExtension && ./build/dns-only-tests | grep -q "checks passed"'
+  step "the Go filter reads the rule file the app writes (Swift writer, Go reader, shared precedence fixture; a skipped test is a failure)" bash -c 'cd ios/Vendor/wireguard-apple/Sources/WireGuardKitGo && out=$(VS_RULE_FIXTURE="$1" VS_RULE_FIXTURE_V2="$2" VS_RULE_FIXTURE_V3="$3" "$GOROOT/bin/go" test -count=1 -v -run "TestSwiftSnapshot|TestPrecedenceFixture" .) && echo "$out" | grep -q -- "--- PASS: TestSwiftSnapshot " && echo "$out" | grep -q -- "--- PASS: TestSwiftSnapshotV2" && echo "$out" | grep -q -- "--- PASS: TestSwiftSnapshotV3" && echo "$out" | grep -q -- "--- PASS: TestPrecedenceFixture"' _ "$FIXTURE" "$FIXTURE2" "$FIXTURE3"
   step "iPhone host test suites (all, as ios/scripts/test.sh runs them)" bash ios/scripts/test.sh
   step "network filter provider tests (ask mode, fail-open and fail-closed)" bash macos/tools/test-filter.sh
   step "privacy storage tests (retention, defaults, validation)" bash -c 'cd ios && bash scripts/test-privacy.sh | grep -q "^Passed"'
@@ -64,6 +66,7 @@ fi
 if [ $SKIP_IOS -eq 1 ] || [ $SKIP_BUILD -eq 1 ]; then skip "iPhone compile check"; else
   step "iPhone UI test suite compiles (build-for-testing; this does not run it)" bash -c 'cd ios && out=$(xcodebuild build-for-testing -project VayuSetu.xcodeproj -scheme VayuSetuUI -destination "generic/platform=iOS" -derivedDataPath "${TMPDIR:-/tmp}/vs-verify-ui" CODE_SIGNING_ALLOWED=NO 2>&1); rm -rf "${TMPDIR:-/tmp}/vs-verify-ui"; echo "$out" | grep -E "TEST BUILD (SUCCEEDED|FAILED)"; echo "$out" | grep -q "TEST BUILD SUCCEEDED"'
   step "iPhone compile check (xcodebuild, no signing)" bash -c 'cd ios && out=$(xcodebuild -project VayuSetu.xcodeproj -scheme VayuSetu -destination "generic/platform=iOS" -derivedDataPath "${TMPDIR:-/tmp}/vs-verify-dd" CODE_SIGNING_ALLOWED=NO build 2>&1); rm -rf "${TMPDIR:-/tmp}/vs-verify-dd"; echo "$out" | grep -E "BUILD (SUCCEEDED|FAILED)"; echo "$out" | grep -q "BUILD SUCCEEDED"'
+  step "iPhone tunnel compile check (builds the Go library; xcodebuild, no signing)" bash -c 'cd ios && out=$(xcodebuild -project VayuSetu.xcodeproj -scheme VayuSetuTunnel -configuration Release -destination "generic/platform=iOS" -derivedDataPath "${TMPDIR:-/tmp}/vs-verify-dd-tunnel" CODE_SIGNING_ALLOWED=NO build 2>&1); rm -rf "${TMPDIR:-/tmp}/vs-verify-dd-tunnel"; echo "$out" | grep -E "BUILD (SUCCEEDED|FAILED)"; echo "$out" | grep -q "BUILD SUCCEEDED"'
 fi
 
 # ---- the UI suite on a device: only a recorded real run counts ----
@@ -109,6 +112,10 @@ elif [ -z "$DMG" ] || [ ! -f "$DMG" ]; then bad "signed artifact: no DMG given o
     elif [ "${now##*/}" -lt "$mine" ] 2>/dev/null; then say "NOTE    the activated tunnel extension is version ${now##*/}; this build carries $mine, so macOS will ask to update it the first time protection is switched on"
     else say "NOTE    the activated tunnel extension (${now##*/}) is not older than this build's ($mine)"; fi
     [ "$(strings -a "$APP/Contents/MacOS/VayuSetuVPN" | grep -c 'debug-hide-home-panel')" = "0" ] && ok "no diagnostic switches in the release binary" || bad "a diagnostic switch is present in the release binary"
+    want_go="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$PWD/ios/Configuration/BuildTools.json")"
+    tunnel_bin="$APP/Contents/Library/SystemExtensions/app.vayusetu.macos.tunnel.systemextension/Contents/MacOS/VayuSetuTunnel"
+    embedded_go="$(strings -a "$tunnel_bin" | grep -Eo '^go1\.[0-9]+(\.[0-9]+)?$' | sort -u | tr '\n' ' ')"
+    [ "$embedded_go" = "$want_go " ] && ok "tunnel extension embeds $want_go" || bad "tunnel extension embeds '${embedded_go% }', the pinned toolchain is $want_go"
     hdiutil detach "$MOUNT" -quiet 2>/dev/null
     # The record written by release.sh ties this disk image to the commit that is checked out now.
     if [ -f "$DMG.source.json" ]; then

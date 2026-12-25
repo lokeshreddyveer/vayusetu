@@ -25,11 +25,28 @@ export CC="$(xcrun --find clang)"
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 export CGO_CFLAGS="-target arm64-apple-ios18.0 -isysroot $sdk"
 export CGO_LDFLAGS="$CGO_CFLAGS"
-"$GOROOT/bin/go" list -deps ./... > ../../../../build/security-reports/ios-package-inventory.txt
+reports=../../../../build/security-reports
+"$GOROOT/bin/go" list -deps ./... > $reports/ios-package-inventory.txt
 # -json always exits 0 whatever it finds, so it is only the report; the plain run is the gate (exit 3 means a reachable vulnerability).
-"$GOBIN/govulncheck" -json ./... > ../../../../build/security-reports/go-vulnerabilities.json
+"$GOBIN/govulncheck" -json ./... > $reports/go-vulnerabilities.json
 set +e
-"$GOBIN/govulncheck" ./... > ../../../../build/security-reports/go-vulnerabilities.txt 2>&1
+"$GOBIN/govulncheck" ./... > $reports/go-vulnerabilities.txt 2>&1
 gate_status=$?
 set -e
 if [ "$gate_status" -ne 0 ]; then echo "govulncheck exit $gate_status: see build/security-reports/go-vulnerabilities.txt" >&2; exit "$gate_status"; fi
+# The Mac tunnel is the same Go library built for macOS 14 on both architectures (macos/scripts/build-vpn.sh), so the same gate runs
+# against exactly that configuration: GOOS=darwin, cgo on, the macOS SDK and deployment target, one run per architecture.
+mac_sdk="$(xcrun --sdk macosx --show-sdk-path)"
+export GOOS=darwin
+for arch in arm64 x86_64; do
+    if [ "$arch" = arm64 ]; then export GOARCH=arm64; else export GOARCH=amd64; fi
+    export CGO_CFLAGS="-target $arch-apple-macos14.0 -isysroot $mac_sdk"
+    export CGO_LDFLAGS="$CGO_CFLAGS"
+    "$GOROOT/bin/go" list -deps ./... > $reports/darwin-$arch-package-inventory.txt
+    "$GOBIN/govulncheck" -json ./... > $reports/go-vulnerabilities-darwin-$arch.json
+    set +e
+    "$GOBIN/govulncheck" ./... > $reports/go-vulnerabilities-darwin-$arch.txt 2>&1
+    gate_status=$?
+    set -e
+    if [ "$gate_status" -ne 0 ]; then echo "govulncheck (darwin/$arch) exit $gate_status: see build/security-reports/go-vulnerabilities-darwin-$arch.txt" >&2; exit "$gate_status"; fi
+done

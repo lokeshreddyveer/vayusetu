@@ -54,13 +54,13 @@ struct VSVerificationScreen: View {
             if !verification.message.isEmpty { VSSection { Text(verification.message).font(.footnote).foregroundStyle(.secondary) } }
             VSSection { Link("Control D verification guidance", destination: URL(string: "https://docs.controld.com/docs/check-if-dns-is-working")!) } header: { Text("Leak evidence") } footer: { Text("Checks contact ipify and query verify.controld.com through the system resolver. They do not change VPN or DNS settings.") }
         }.vsList().vsHeader("Verification").vsEditor()
-        .onAppear { expected4 = UserDefaults.standard.string(forKey: key + "-4") ?? ""; expected6 = UserDefaults.standard.string(forKey: key + "-6") ?? ""; expectationsLoaded = true }
-        .onChange(of: expected4) { _, value in if expectationsLoaded { UserDefaults.standard.set(value, forKey: key + "-4"); verification.invalidate() } }
-        .onChange(of: expected6) { _, value in if expectationsLoaded { UserDefaults.standard.set(value, forKey: key + "-6"); verification.invalidate() } }
+        .onAppear { expected4 = StorageContext.defaults.string(forKey: key + "-4") ?? ""; expected6 = StorageContext.defaults.string(forKey: key + "-6") ?? ""; expectationsLoaded = true }
+        .onChange(of: expected4) { _, value in if expectationsLoaded { StorageContext.defaults.set(value, forKey: key + "-4"); verification.invalidate() } }
+        .onChange(of: expected6) { _, value in if expectationsLoaded { StorageContext.defaults.set(value, forKey: key + "-6"); verification.invalidate() } }
         .onChange(of: tunnel.status.rawValue) { _, _ in verification.invalidate() }
         .onChange(of: network.routeRevision) { _, _ in verification.invalidate() }
         .onChange(of: store.endpoint) { _, _ in verification.invalidate() }
-        .onChange(of: store.selected) { _, _ in expectationsLoaded = false; expected4 = UserDefaults.standard.string(forKey: key + "-4") ?? ""; expected6 = UserDefaults.standard.string(forKey: key + "-6") ?? ""; expectationsLoaded = true; verification.invalidate() })
+        .onChange(of: store.selected) { _, _ in expectationsLoaded = false; expected4 = StorageContext.defaults.string(forKey: key + "-4") ?? ""; expected6 = StorageContext.defaults.string(forKey: key + "-6") ?? ""; expectationsLoaded = true; verification.invalidate() })
     }
     var canCaptureBaseline: Bool { !connected && !tunnel.running && !tunnel.busy && !verification.running && network.path != "Network unavailable" && network.path != "Checking network…" }
     var baselineHelp: String {

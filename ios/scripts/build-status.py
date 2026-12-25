@@ -28,8 +28,10 @@ else:
     lines.append("- iPhone UI tests: not recorded."); gaps.append("The iPhone UI test suite has not been run on a device (`ios/scripts/test-ui.sh`, then `ios/scripts/ui-evidence.py record`).")
 if sec:
     state = "no failures" if not sec["failed"] else f"{sec['failed']} FAILED"
+    if not sec.get("complete"): state += ", INCOMPLETE (the run did not reach its end or did not verify the restore)"
     lines.append(f"- Mac runtime security checks (`macos/tools/verify-security.sh`): {sec['passed']} passed, {sec['notVerified']} not verified, {state}; build {sec['build']}, recorded {sec['recorded']}" + ("" if sec.get("withVPN") else " (DNS-only mode)") + ".")
     if mac and sec["build"] != mac["build"]: gaps.append(f"The recorded security run was for build {sec['build']}; the current build is {mac['build']}.")
+    if not sec.get("complete"): gaps.append("The recorded security run is incomplete: it stopped before its end or did not verify the restore.")
     if sec["failed"] or sec["notVerified"]: gaps.append("The recorded security run has failed or unverified checks; see its output.")
 else:
     lines.append("- Mac runtime security checks: not recorded."); gaps.append("VPN, DNS and filter behaviour has not been observed on a running Mac (`macos/tools/verify-security.sh`).")

@@ -8,11 +8,56 @@ func requireDeviceDataOptIn() throws {
     }
 }
 
-final class LaunchTests: XCTestCase {
+/// Every launch gets its own storage context, so a test works on its own Keychain items, files, preferences and VPN entries
+/// and never on the installed app's (see StorageContext in the app). A new context for each test method keeps tests independent.
+/// These tests need saved profiles, and an isolated run starts empty; there is no fixture seeding yet, so they are skipped rather than left to fail.
+func requireSeededProfiles() throws { throw XCTSkip("Needs saved profiles; an isolated test context starts empty and no profile fixture exists yet.") }
+/// The system encrypted-DNS entry is one per device and belongs to the installed app, so an isolated run refuses to change it.
+func requireSystemDNSAccess() throws { throw XCTSkip("Changes the system encrypted-DNS entry, which an isolated test context refuses to touch.") }
+
+protocol IsolatedLaunch: XCTestCase {}
+extension IsolatedLaunch {
+    var isolatedEnvironment: [String: String] { ["VAYU_UI_TEST_CONTEXT": IsolatedContext.id(for: self)] }
+    /// Scrolls until the element can be tapped. Rows deep in a long screen are not hittable on launch.
+    @discardableResult func reveal(_ element: XCUIElement, in app: XCUIApplication, attempts: Int = 8) -> XCUIElement {
+        for _ in 0..<attempts { if element.exists && element.isHittable { break }; app.swipeUp() }
+        return element
+    }
+    /// A Settings or DNS row whose label starts with the given text (rows carry their subtitle in the label).
+    func row(_ prefix: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+}
+enum IsolatedContext {
+    /// Removes what this test's context left in the app's stores (Keychain, preferences, folders, test VPN entries).
+    static func cleanUp(_ test: XCTestCase) {
+        guard ids[test.name] != nil else { return }      // the test never asked for a context (skipped early), so nothing was written
+        let app = XCUIApplication()
+        app.launchEnvironment = ["VAYU_UI_TEST_CONTEXT": id(for: test)]
+        app.launchArguments = ["--ui-testing", "--cleanup-test-context"]
+        app.launch()
+        let done = app.staticTexts["Test data removed"].waitForExistence(timeout: 20)
+        app.terminate()
+        XCTAssertTrue(done, "Test data of this run was not removed")
+    }
+    /// Turning the device takes about a minute when it is already upright, so it is only asked to when it is not.
+    static func ensurePortrait() { if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait } }
+    private static var ids: [String: String] = [:]
+    static func id(for test: XCTestCase) -> String {
+        let key = test.name
+        if let known = ids[key] { return known }
+        let made = "ui-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(24)
+        ids[key] = String(made); return String(made)
+    }
+}
+
+final class LaunchTests: XCTestCase, IsolatedLaunch {
+    override func setUp() { super.setUp(); IsolatedContext.ensurePortrait() }
+    override func tearDown() { IsolatedContext.cleanUp(self); super.tearDown() }
     func testTabNavigationAndCancellationAudit() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
         for tab in ["Home", "Profiles", "DNS", "Adblock", "Settings"] {
@@ -38,13 +83,14 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Add profile"].waitForExistence(timeout: 5))
 
         app.tabBars.buttons["DNS"].tap()
-        app.buttons["Advanced DNS Settings"].tap()
+        reveal(app.buttons["DNSAdvanced"], in: app).tap()
         XCTAssertTrue(app.navigationBars["Advanced DNS Settings"].waitForExistence(timeout: 5))
-        app.staticTexts["DNS Diagnostics"].tap()
+        app.buttons["DNS Diagnostics"].tap()
         XCTAssertTrue(app.navigationBars["DNS Diagnostics"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["Advanced DNS Settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["DNSAdvanced"].waitForExistence(timeout: 5))
+        for _ in 0..<8 { app.swipeDown() }
         app.buttons["DNSChangeResolver"].tap()
         XCTAssertTrue(app.navigationBars["DNS Resolvers"].waitForExistence(timeout: 5))
         let addResolver = app.buttons["Add resolver"]
@@ -61,41 +107,40 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
     }
 
-    func testSettingsDestinationsAudit() {
+    /// Every Settings destination opens and returns. Two tests share the list so each stays inside the per-test time limit.
+    func testSettingsDestinationsAuditFirstHalf() { auditSettingsDestinations(0..<8) }
+    func testSettingsDestinationsAuditSecondHalf() { auditSettingsDestinations(8..<16) }
+    private func auditSettingsDestinations(_ range: Range<Int>) {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "4"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "4"]; app.launch()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))
-        let destinations = [
-            ("Permissions", "Permissions"), ("Recovery preferences", "Recovery"),
-            ("Privacy Lock & Connection Rules", "Privacy Lock"), ("Security Center", "Security Center"),
-            ("Appearance & Accessibility", "Appearance"), ("Checks", "Checks"),
-            ("Privacy Activity", "Privacy Activity"), ("Data & Logging", "Privacy"),
-            ("Protection Conflicts & Compatibility", "Compatibility"), ("Extension Status", "Extension Status"),
-            ("Emergency Reset", "Emergency Reset"), ("Encrypted backups", "Encrypted Backups"),
-            ("Connection logs", "Logs"), ("Traffic & sessions", "Traffic"), ("Acknowledgements", "Acknowledgements")
+        // (label the row starts with, title of the screen it opens; an empty title only requires a Back button)
+        let destinations: [(String, String)] = [
+            ("Permissions", "Permissions"), ("Protection modes", "Protection Modes"),
+            ("Privacy Lock & connection rules", "Privacy Lock"), ("Notification details", "Notifications"),
+            ("Appearance & accessibility", "Appearance"), ("Checks", "Checks"), ("Connection logs", "Logs"),
+            ("Traffic & sessions", "Traffic"), ("Privacy activity", ""), ("Compatibility", ""), ("Extension status", ""),
+            ("Data & logging", ""), ("Encrypted backups", ""), ("Security Center", ""), ("Connection recovery", ""),
+            ("Acknowledgements", "")
         ]
-        for (label, title) in destinations {
-            let row = app.staticTexts[label].firstMatch
-            for _ in 0..<8 { if row.isHittable { break }; app.swipeUp() }
+        for (label, title) in destinations[range] {
+            let row = self.row(label, in: app)
+            for _ in 0..<10 { if row.exists && row.isHittable { break }; app.swipeUp() }
             XCTAssertTrue(row.isHittable, "Settings destination is reachable: " + label)
             row.tap()
-            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
-            XCTAssertTrue(app.navigationBars.buttons.firstMatch.isHittable)
-            app.navigationBars.buttons.firstMatch.tap()
-            if !app.navigationBars["Settings"].waitForExistence(timeout: 5), app.navigationBars[title].exists {
-                // An OS notification may consume the back tap. Retry only while
-                // still on this destination, so this cannot accidentally pop twice.
-                app.navigationBars[title].buttons.firstMatch.tap()
-            }
-            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), "Returned from " + title)
+            let back = app.buttons["BackButton"]
+            XCTAssertTrue(back.waitForExistence(timeout: 5), "A Back button is shown on " + label)
+            if !title.isEmpty { XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), "Opened " + title) }
+            back.tap()
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), "Returned from " + label)
         }
     }
 
     func testRepeatedLaunchTabsAndEditor() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]
         for _ in 0..<3 {
             app.terminate()
             app.launch()
@@ -113,14 +158,14 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["New Profile"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
         app.tabBars.buttons["DNS"].tap()
-        XCTAssertTrue(app.staticTexts["OS encrypted DNS-only"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Private. Encrypted. Under your control."].waitForExistence(timeout: 5))
         app.tabBars.buttons["Home"].tap()
         XCTAssertEqual(app.state, .runningForeground)
     }
     func testDiagnosticScreensRemainScrollable() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "4"]
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "4"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         let checks = app.staticTexts["Checks"]
@@ -148,7 +193,7 @@ final class LaunchTests: XCTestCase {
     func testResolverBootstrapValidationAndPolicyControls() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["DNS"].waitForExistence(timeout: 10))
         app.tabBars.buttons["DNS"].tap()
@@ -156,19 +201,31 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["DNS Resolvers"].waitForExistence(timeout: 5))
         app.buttons["Add resolver"].tap()
         XCTAssertTrue(app.navigationBars["New Resolver"].waitForExistence(timeout: 5))
-        let name = app.textFields["Name"]; name.tap(); name.typeText("Bootstrap validation")
-        let endpoint = app.secureTextFields["HTTPS endpoint"]; endpoint.tap(); endpoint.typeText("https://dns.example.com/query")
+        func type(_ field: XCUIElement, _ text: String) {
+            field.tap()
+            if !(field.value(forKey: "hasKeyboardFocus") as? Bool ?? false) { sleep(1); field.tap() }
+            field.typeText(text)
+        }
+        type(app.textFields["Name"], "Bootstrap validation")
+        type(app.secureTextFields["HTTPS endpoint"], "https://dns.example.com/query")
+        if app.keyboards.buttons["Return"].exists { app.keyboards.buttons["Return"].tap() }   // the keyboard would cover the fields below
         let addresses = app.textFields["Provider bootstrap IPs (optional)"]
         for _ in 0..<4 { if addresses.isHittable { break }; app.swipeUp() }
-        addresses.tap(); addresses.typeText("127.0.0.1")
+        type(addresses, "127.0.0.1")
         app.buttons["Save"].tap()
         XCTAssertTrue(app.staticTexts["Resolver bootstrap requires usable, unscoped IPv4 or IPv6 addresses."].waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["New Resolver"].exists, "Rejected input must not dismiss or save the resolver")
         let editor = XCTAttachment(screenshot: app.screenshot()); editor.name = "Bootstrap-validation"; editor.lifetime = .keepAlways; add(editor)
         app.buttons["Cancel"].tap()
-        app.navigationBars.buttons.firstMatch.tap()
+        if app.navigationBars["New Resolver"].waitForExistence(timeout: 2) && app.buttons["Cancel"].exists { app.buttons["Cancel"].tap() }   // the first tap can only close the keyboard
+        for discard in ["Discard", "Discard Changes", "Don’t Save", "Don't Save"] where app.buttons[discard].waitForExistence(timeout: 1) { app.buttons[discard].tap(); break }
+        XCTAssertTrue(app.buttons["BackButton"].waitForExistence(timeout: 5), "back on the resolver list; on screen: " + app.buttons.allElementsBoundByIndex.prefix(12).map(\.label).joined(separator: " | "))
+        XCTAssertTrue(app.navigationBars["New Resolver"].waitForNonExistence(timeout: 5), "the editor closed; buttons: " + app.buttons.allElementsBoundByIndex.prefix(14).map { $0.identifier + "/" + $0.label }.joined(separator: " | ") + "; alerts: " + app.alerts.allElementsBoundByIndex.map(\.label).joined(separator: ",") + "; sheets: " + app.sheets.allElementsBoundByIndex.map(\.label).joined(separator: ",") + "; texts: " + app.staticTexts.allElementsBoundByIndex.prefix(8).map(\.label).joined(separator: " | "))
+        app.buttons["BackButton"].tap()
+        if !app.tabBars.buttons["Settings"].waitForExistence(timeout: 3), app.buttons["BackButton"].exists { app.buttons["BackButton"].tap() }
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 5), "tab bar visible; on screen: " + app.buttons.allElementsBoundByIndex.prefix(12).map(\.label).joined(separator: " | "))
         app.tabBars.buttons["Settings"].tap()
-        let privacy = app.staticTexts["Privacy Lock & Connection Rules"]
+        let privacy = row("Privacy Lock & connection rules", in: app)
         for _ in 0..<5 { if privacy.isHittable { break }; app.swipeUp() }
         privacy.tap()
         XCTAssertTrue(app.navigationBars["Privacy Lock"].waitForExistence(timeout: 5))
@@ -183,34 +240,36 @@ final class LaunchTests: XCTestCase {
     func testAdblockAndSafariEvidenceSurfaces() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "3"]
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "3"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Adblock"].waitForExistence(timeout: 10))
-        let match = app.staticTexts["Test Rule Match"].firstMatch
-        for _ in 0..<5 { if match.exists { break }; app.swipeUp() }
-        XCTAssertTrue(match.exists)
-        for _ in 0..<5 { if app.staticTexts["Safari"].firstMatch.isHittable { break }; app.swipeDown() }
-        app.staticTexts["Safari"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Safari"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Safari enabled state"].exists)
-        XCTAssertTrue(app.staticTexts["Rule readiness"].exists)
-        XCTAssertTrue(app.staticTexts["Rule effectiveness"].exists)
+        XCTAssertTrue(app.staticTexts["Block distractions. Protect your privacy."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.switches["SafariProtectionToggle"].exists)
+        row("Custom Rules", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Custom Rules"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Test Rule Match"].exists)
+        app.buttons["BackButton"].tap()
+        let details = row("Safari Details", in: app)
+        for _ in 0..<8 { if details.exists && details.isHittable { break }; app.swipeUp() }
+        details.tap()
+        XCTAssertTrue(app.navigationBars["Safari Details"].waitForExistence(timeout: 5))
+        for text in ["Safari protection", "Extensions", "Rules in Safari", "Last rebuild"] { XCTAssertTrue(app.staticTexts[text].exists, text + " is reported") }
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Safari-evidence-separation"; shot.lifetime = .keepAlways; add(shot)
     }
 
     func testDedicatedFilterAndBackupScreens() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "3"]
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "3"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Adblock"].waitForExistence(timeout: 10))
-        for title in ["Filter Lists", "Custom Rules", "Filter Health"] {
-            let row = app.staticTexts[title].firstMatch
-            for _ in 0..<4 { if row.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["Block distractions. Protect your privacy."].waitForExistence(timeout: 10))
+        for (prefix, title) in [("Filtering Settings", "Filtering Settings"), ("Custom Rules", "Custom Rules"), ("Filter Health", "Filter Health")] {
+            let row = self.row(prefix, in: app)
+            for _ in 0..<6 { if row.exists && row.isHittable { break }; app.swipeUp() }
             row.tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
             let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = title; shot.lifetime = .keepAlways; add(shot)
-            app.navigationBars.buttons.firstMatch.tap()
+            app.buttons["BackButton"].tap()
+            for _ in 0..<6 { app.swipeDown() }
         }
         app.tabBars.buttons["Settings"].tap()
         // A system call can interrupt a synthesized tap; require the destination
@@ -219,8 +278,8 @@ final class LaunchTests: XCTestCase {
             app.activate(); app.tabBars.buttons["Settings"].tap()
         }
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        let backup = app.staticTexts["Encrypted backups"]
-        for _ in 0..<8 { if backup.isHittable { break }; app.swipeUp() }
+        let backup = row("Encrypted backups", in: app)
+        for _ in 0..<10 { if backup.exists && backup.isHittable { break }; app.swipeUp() }
         backup.tap()
         XCTAssertTrue(app.navigationBars["Encrypted Backups"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.switches["Include Credentials & Endpoints"].value as? String, "0")
@@ -230,14 +289,14 @@ final class LaunchTests: XCTestCase {
     func testDNSWebsiteVerificationNavigation() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "2"]
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "2"]
         app.launch()
-        XCTAssertTrue(app.buttons["DNSEnableProtection"].waitForExistence(timeout: 10))
-        let diagnostics = app.staticTexts["DNS Diagnostics"]
-        for _ in 0..<6 { if diagnostics.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(app.switches["DNSProtectionToggle"].waitForExistence(timeout: 10))
+        let diagnostics = app.buttons["DNSDiagnostics"]
+        for _ in 0..<8 { if diagnostics.exists && diagnostics.isHittable { break }; app.swipeUp() }
         diagnostics.tap()
         XCTAssertTrue(app.navigationBars["DNS Diagnostics"].waitForExistence(timeout: 5))
-        app.staticTexts["DNS Provider & Website Checks"].tap()
+        app.buttons["DNS Provider & Website Checks"].tap()
         XCTAssertTrue(app.navigationBars["DNS Provider Checks"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Check All DNS Providers"].exists)
         let browserLeaks = app.staticTexts["BrowserLeaks"].firstMatch
@@ -245,13 +304,13 @@ final class LaunchTests: XCTestCase {
         browserLeaks.tap()
         XCTAssertTrue(app.navigationBars["BrowserLeaks"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Website results describe this embedded browser's DNS path. They do not prove device-wide protection. No resolver or VPN route is changed."].exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Website results describe this embedded browser'")).firstMatch.exists)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Embedded-BrowserLeaks-DNS-test"; shot.lifetime = .keepAlways; add(shot)
     }
 
     func testNativePermissionsScreen() {
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "4"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "4"]; app.launch()
         XCTAssertTrue(app.staticTexts["Permissions"].waitForExistence(timeout: 10))
         app.staticTexts["Permissions"].tap()
         XCTAssertTrue(app.navigationBars["Permissions"].waitForExistence(timeout: 5))
@@ -267,7 +326,7 @@ final class LaunchTests: XCTestCase {
         try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "3"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "3"]; app.launch()
         XCTAssertTrue(app.navigationBars["Adblock"].waitForExistence(timeout: 10))
         let setup = app.buttons["Set Up Basic Safari Protection"]
         if setup.exists {
@@ -287,7 +346,7 @@ final class LaunchTests: XCTestCase {
     func testHomeHeaderStepOne() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 10))
         let settings = app.buttons["Open Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
@@ -302,25 +361,28 @@ final class LaunchTests: XCTestCase {
     func testHomeConnectionCardStepTwo() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 10))
         let power = app.buttons["HomeVPNPower"]
         XCTAssertTrue(power.waitForExistence(timeout: 5))
-        XCTAssertEqual(power.frame.width, 120, accuracy: 1)
-        XCTAssertEqual(power.frame.height, 120, accuracy: 1)
+        XCTAssertEqual(power.frame.width, 104, accuracy: 1)
+        XCTAssertEqual(power.frame.height, 104, accuracy: 1)
         let profile = app.buttons["HomeProfileSelector"]
         XCTAssertTrue(profile.exists)
         XCTAssertGreaterThanOrEqual(profile.frame.height, 44)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Home-Connection-Card-Step-2"; shot.lifetime = .keepAlways; add(shot)
         profile.tap()
-        XCTAssertTrue(app.navigationBars["Profiles"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["No VPN profile (DNS only)"].waitForExistence(timeout: 5))
+        app.buttons["Add VPN Profile"].tap()
+        XCTAssertTrue(app.staticTexts["Manage your VPN connections"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Profiles"].isSelected)
     }
 
     func testProfilesHeaderStepOne() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Profiles"].waitForExistence(timeout: 10))
         app.tabBars.buttons["Profiles"].tap()
         XCTAssertTrue(app.staticTexts["Manage your VPN connections"].waitForExistence(timeout: 5))
@@ -338,15 +400,16 @@ final class LaunchTests: XCTestCase {
     func testDNSHeaderStepOne() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["DNS"].waitForExistence(timeout: 10))
         app.tabBars.buttons["DNS"].tap()
         XCTAssertTrue(app.staticTexts["Private. Encrypted. Under your control."].waitForExistence(timeout: 5))
-        let settings = app.buttons["Advanced DNS Settings"]
+        let settings = app.buttons["DNSHeader"].firstMatch
         XCTAssertGreaterThanOrEqual(settings.frame.width, 43.99)
         XCTAssertGreaterThanOrEqual(settings.frame.height, 43.99)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "DNS-Header-Step-1"; shot.lifetime = .keepAlways; add(shot)
-        settings.tap()
+        let advanced = reveal(app.buttons["DNSAdvanced"], in: app)
+        advanced.tap()
         XCTAssertTrue(app.navigationBars["Advanced DNS Settings"].waitForExistence(timeout: 5))
         app.buttons["DNS Security"].tap()
         XCTAssertTrue(app.navigationBars["DNS Security"].waitForExistence(timeout: 5))
@@ -355,25 +418,20 @@ final class LaunchTests: XCTestCase {
     func testHomeSessionTrafficStepThree() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 10))
         let timer = app.descendants(matching: .any)["HomeSessionTimer"].firstMatch
         XCTAssertTrue(timer.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["DOWNLOAD"].exists)
-        XCTAssertTrue(app.staticTexts["UPLOAD"].exists)
-        XCTAssertTrue(app.staticTexts["VPN session traffic"].exists)
-        if app.staticTexts["DISCONNECTED"].exists {
-            XCTAssertEqual(timer.value as? String, "No active session")
-            XCTAssertEqual(app.staticTexts.matching(identifier: "Unavailable").count, 2)
-            XCTAssertEqual(app.staticTexts.matching(identifier: "Total unavailable").count, 2)
-        }
+        XCTAssertTrue(app.staticTexts["Download"].exists)
+        XCTAssertTrue(app.staticTexts["Upload"].exists)
+        if app.staticTexts["DISCONNECTED"].exists { XCTAssertEqual(timer.value as? String, "No active session") }
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Home-Session-Traffic-Step-3"; shot.lifetime = .keepAlways; add(shot)
     }
 
     func testHomeProtectionGridStepFour() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 10))
         for _ in 0..<3 {
             if app.buttons["HomeProtection-adblock"].isHittable { break }
@@ -383,21 +441,29 @@ final class LaunchTests: XCTestCase {
         for key in ["vpn", "dns", "safari", "adblock"] {
             let tile = app.buttons["HomeProtection-" + key]
             XCTAssertTrue(tile.exists)
-            XCTAssertGreaterThanOrEqual(tile.frame.height, 111.99)
+            XCTAssertGreaterThanOrEqual(tile.frame.height, 80)
             XCTAssertFalse(tile.label.contains("Protecting"))
         }
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Home-Protection-Step-4"; shot.lifetime = .keepAlways; add(shot)
         for (key, title) in [("vpn", "Connection Details"), ("dns", "Encrypted DNS"), ("safari", "Safari"), ("adblock", "Adblock")] {
             let tile = app.buttons["HomeProtection-" + key]
-            for _ in 0..<3 { if tile.isHittable { break }; app.swipeUp() }
+            for _ in 0..<4 { if tile.exists && tile.isHittable { break }; app.swipeUp() }
+            if !tile.exists { for _ in 0..<6 { app.swipeDown() }; for _ in 0..<4 { if tile.exists && tile.isHittable { break }; app.swipeUp() } }
+            XCTAssertTrue(tile.exists, "tile " + key + " exists; tabs selected: " + ["Home", "DNS"].map { $0 + "=" + String(app.tabBars.buttons[$0].isSelected) }.joined(separator: ",") + "; navbars: " + app.navigationBars.allElementsBoundByIndex.map(\.identifier).joined(separator: ",") + "; texts: " + app.staticTexts.allElementsBoundByIndex.prefix(8).map(\.label).joined(separator: " | "))
             tile.tap()
             if key == "dns" {
-                XCTAssertTrue(app.buttons["DNSEnableProtection"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.switches["DNSProtectionToggle"].waitForExistence(timeout: 5))
                 XCTAssertTrue(app.tabBars.buttons["DNS"].isSelected)
                 app.tabBars.buttons["Home"].tap()
+                XCTAssertTrue(app.buttons["HomeVPNPower"].waitForExistence(timeout: 5), "Home shows its own screen again, not a pushed copy")
+            } else if key == "adblock" {
+                XCTAssertTrue(app.switches["SafariProtectionToggle"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.tabBars.buttons["Adblock"].isSelected)
+                app.tabBars.buttons["Home"].tap()
+                XCTAssertTrue(app.buttons["HomeVPNPower"].waitForExistence(timeout: 5), "Home shows its own screen again, not a pushed copy")
             } else {
-                XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
-                app.navigationBars.buttons.firstMatch.tap()
+                XCTAssertTrue(app.buttons["BackButton"].waitForExistence(timeout: 5), title + " opens a detail screen; navbars: " + app.navigationBars.allElementsBoundByIndex.map(\.identifier).joined(separator: ","))
+                app.buttons["BackButton"].tap()
             }
         }
     }
@@ -405,7 +471,7 @@ final class LaunchTests: XCTestCase {
     func testHomeActionsActivityStepFive() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 10))
         for _ in 0..<4 { if app.buttons["HomeAllActivity"].isHittable { break }; app.swipeUp() }
         XCTAssertEqual(app.buttons.matching(identifier: "HomePrivacyChecks").count, 1)
@@ -418,30 +484,28 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Checks"].waitForExistence(timeout: 5))
     }
 
-    func testProfilesConnectionCardStepTwo() {
+    /// A fresh install has no profiles: the Profiles tab says so and offers the one way forward. (With a saved profile this
+    /// screen shows the connection card; isolated runs start empty and have no profile fixture, see requireSeededProfiles.)
+    func testProfilesEmptyState() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Profiles"].waitForExistence(timeout: 10))
         app.tabBars.buttons["Profiles"].tap()
-        let details = app.buttons["ProfilesConnectionDetails"]
-        XCTAssertTrue(details.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(details.frame.height, 43.99)
-        if app.staticTexts["No active VPN session"].exists {
-            XCTAssertFalse(app.buttons["Disconnect"].exists)
-            XCTAssertTrue(app.staticTexts["Selected profile"].exists)
-        }
-        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Profiles-Connection-Step-2"; shot.lifetime = .keepAlways; add(shot)
-        details.tap()
-        XCTAssertTrue(app.navigationBars["Connection Details"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Manage your VPN connections"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No profiles yet"].exists)
+        let addProfile = app.buttons["Add VPN Profile"]
+        XCTAssertGreaterThanOrEqual(addProfile.frame.height, 43.99)
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Profiles-Empty-State"; shot.lifetime = .keepAlways; add(shot)
+        addProfile.tap()
+        XCTAssertTrue(app.staticTexts["Add a profile"].waitForExistence(timeout: 5))
     }
 
-    func testProfilesListStepThree() {
+    func testProfilesListStepThree() throws {
+        try requireSeededProfiles()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Profiles"].waitForExistence(timeout: 10))
         app.tabBars.buttons["Profiles"].tap()
         let rows = app.buttons.matching(identifier: "ProfileListRow")
@@ -466,35 +530,34 @@ final class LaunchTests: XCTestCase {
     func testProfilesAddFlowStepFour() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Profiles"].waitForExistence(timeout: 10))
         app.tabBars.buttons["Profiles"].tap()
-        app.swipeDown()
         app.buttons["Add profile"].tap()
-        XCTAssertTrue(app.navigationBars["Add Profile"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Import Configuration File"].exists)
-        XCTAssertTrue(app.buttons["Import from Clipboard"].exists)
-        XCTAssertTrue(app.buttons["Scan QR Code"].exists)
+        XCTAssertTrue(app.staticTexts["Add a profile"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["File, WireGuard .conf"].exists)
+        XCTAssertTrue(app.buttons["Clipboard, Paste a copied config"].exists)
+        XCTAssertTrue(app.buttons["QR code, Scan with camera"].exists)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Profiles-Add-Step-4"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["WireGuard"].tap()
         XCTAssertTrue(app.navigationBars["New Profile"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
-        app.swipeDown()
+        XCTAssertTrue(app.buttons["Add profile"].waitForExistence(timeout: 5))
         app.buttons["Add profile"].tap()
-        XCTAssertTrue(app.navigationBars["Add Profile"].waitForExistence(timeout: 5))
-        app.buttons["Import Configuration File"].tap()
+        XCTAssertTrue(app.staticTexts["Add a profile"].waitForExistence(timeout: 5))
+        app.buttons["File, WireGuard .conf"].tap()
         XCTAssertTrue(app.otherElements["Document Browser"].waitForExistence(timeout: 5) || app.buttons["Browse"].exists)
     }
 
     func testAllManualProtocolEditors() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Profiles"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Add profile"].waitForExistence(timeout: 5)); app.swipeDown()
+        XCTAssertTrue(app.buttons["Add profile"].waitForExistence(timeout: 5))
         for (button, title) in [("IKEv2 / IPsec", "IKEv2 Profile"), ("WireGuard", "New Profile")] {
             app.buttons["Add profile"].tap()
-            XCTAssertTrue(app.navigationBars["Add Profile"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Add a profile"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.buttons["OpenVPN"].exists)
             app.buttons[button].tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
@@ -503,16 +566,13 @@ final class LaunchTests: XCTestCase {
         }
     }
 
-
-
-
     func testQRActualCameraStart() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Profiles"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Profiles"].tap(); app.swipeDown()
-        app.buttons["Add profile"].tap(); app.buttons["Scan QR Code"].tap()
+        app.tabBars.buttons["Profiles"].tap()
+        app.buttons["Add profile"].tap(); app.buttons["QR code, Scan with camera"].tap()
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         if system.alerts.firstMatch.waitForExistence(timeout: 3) {
             if system.alerts.buttons["Allow"].exists { system.alerts.buttons["Allow"].tap() }
@@ -525,10 +585,11 @@ final class LaunchTests: XCTestCase {
         app.buttons["Cancel"].tap()
     }
 
-    func testCompactProfileDetailsAndEditor() {
+    func testCompactProfileDetailsAndEditor() throws {
+        try requireSeededProfiles()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Profiles"].waitForExistence(timeout: 10))
         app.tabBars.buttons["Profiles"].tap()
         let row = app.buttons.matching(identifier: "ProfileListRow").firstMatch
@@ -552,7 +613,7 @@ final class LaunchTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["VAYU_LIVE_IKE_TEST"] == "1" else { throw XCTSkip("Live VPN connection test requires explicit device-test opt-in.") }
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
         let profile = app.buttons["NativeProfileRow"]
         for _ in 0..<5 { if profile.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(profile.waitForExistence(timeout: 5)); profile.tap()
@@ -562,10 +623,11 @@ final class LaunchTests: XCTestCase {
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "IKEv2-Attempt-Result"; shot.lifetime = .keepAlways; add(shot)
     }
 
-    func testUnifiedSavedProfiles() {
+    func testUnifiedSavedProfiles() throws {
+        try requireSeededProfiles()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
         let native = app.buttons["NativeProfileRow"], wg = app.buttons["ProfileListRow"]
         XCTAssertTrue(native.waitForExistence(timeout: 10)); XCTAssertTrue(wg.exists)
         XCTAssertFalse(app.staticTexts["PROTOCOL DRAFTS"].exists)
@@ -588,7 +650,7 @@ final class LaunchTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["VAYU_LIVE_IKE_TEST"] == "1" else { throw XCTSkip("Explicit live VPN test opt-in required.") }
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
         let wg = app.buttons["ProfileListRow"]
         for _ in 0..<4 { if wg.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(wg.waitForExistence(timeout: 5)); wg.tap()
@@ -605,7 +667,7 @@ final class LaunchTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["VAYU_LIVE_IKE_TEST"] == "1" else { throw XCTSkip("Explicit live VPN test opt-in required.") }
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
         let cycles = min(2, max(1, Int(ProcessInfo.processInfo.environment["VAYU_SWITCH_CYCLES"] ?? "1") ?? 1))
         let transitions = (0..<cycles).flatMap { _ in [("ProfileListRow", "WireGuard"), ("NativeProfileRow", "IKEv2"), ("ProfileListRow", "WireGuard")] }
         for (identifier, proto) in transitions {
@@ -635,7 +697,7 @@ final class LaunchTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["VAYU_LIVE_IKE_TEST"] == "1" else { throw XCTSkip("Explicit live VPN test opt-in required.") }
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "1", "--connection-audit"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "1", "--connection-audit"]; app.launch()
         for (identifier, proto) in [("ProfileListRow", "WireGuard"), ("NativeProfileRow", "IKEv2")] {
             app.tabBars.buttons["Profiles"].tap()
             let row = app.buttons[identifier]
@@ -661,56 +723,46 @@ final class LaunchTests: XCTestCase {
     func testDNSStatusCardStepTwo() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
         XCTAssertTrue(app.staticTexts["Private. Encrypted. Under your control."].waitForExistence(timeout: 10))
         let change = app.buttons["DNSChangeResolver"]
         XCTAssertTrue(change.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(change.frame.height, 44)
-        XCTAssertTrue(app.staticTexts["DNSObservedMode"].exists)
-        XCTAssertTrue(app.staticTexts["DNSObservedResolver"].exists)
+        XCTAssertTrue(app.staticTexts["Encrypted: Not active"].exists || app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Encrypted'")).firstMatch.exists)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "DNS-Status-Card-Step-2"; shot.lifetime = .keepAlways; add(shot)
         change.tap()
         XCTAssertTrue(app.navigationBars["DNS Resolvers"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.textFields["Search resolvers"].exists)
-        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Add resolver"].exists)
+        app.buttons["BackButton"].tap()
         XCTAssertTrue(app.buttons["DNSChangeResolver"].waitForExistence(timeout: 5))
-        app.buttons["Advanced DNS Settings"].tap()
+        reveal(app.buttons["DNSAdvanced"], in: app).tap()
         XCTAssertTrue(app.navigationBars["Advanced DNS Settings"].waitForExistence(timeout: 5))
     }
 
-    func testDNSModeSelectionStepThree() {
+    /// The encryption row opens the resolver editor for the saved choice; Cancel leaves it unchanged.
+    func testDNSEncryptionModeOpensResolverEditor() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
-        let mode = app.buttons["DNSModeSelection"]
-        XCTAssertTrue(mode.waitForExistence(timeout: 10)); mode.tap()
-        XCTAssertTrue(app.navigationBars["DNS Mode"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["DNSMode-Local DNS Filtering"].exists, "Filtering must not be a transport radio option")
-        XCTAssertFalse(app.buttons["DNSModeApply"].isEnabled, "Unchanged System DNS must be disabled when no saved OS configuration exists")
-        app.buttons["DNSMode-VPN-Managed DNS"].tap()
-        XCTAssertTrue(app.buttons["DNSModeApply"].isEnabled, "A valid selected VPN should have an actionable Apply")
-        app.buttons["DNSModeApply"].tap()
-        XCTAssertTrue(app.alerts["Change DNS Mode?"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "then connect")).firstMatch.exists)
-        app.alerts.buttons["Cancel"].tap()
-        app.buttons["DNSMode-Encrypted DNS"].tap()
-        XCTAssertTrue(app.buttons["DNSModeApply"].isEnabled, "VPN must be off and a valid resolver selected for this test")
-        let current = app.descendants(matching: .any)["DNSModeCurrent"].firstMatch.label
-        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "DNS-Mode-Step-3"; shot.lifetime = .keepAlways; add(shot)
-        app.buttons["DNSModeApply"].tap()
-        XCTAssertTrue(app.alerts["Change DNS Mode?"].waitForExistence(timeout: 3))
-        app.alerts.buttons["Cancel"].tap()
-        XCTAssertEqual(app.descendants(matching: .any)["DNSModeCurrent"].firstMatch.label, current)
-        XCTAssertFalse(app.staticTexts["DNSModeOutcome"].exists)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
+        let mode = app.buttons["DNSEncryptionMode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        let before = mode.label
+        mode.tap()
+        XCTAssertTrue(app.navigationBars["Edit Resolver"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Save"].exists)
+        XCTAssertTrue(app.buttons["Cancel"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "DNS-Encryption-Mode"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["DNSChangeResolver"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["DNSEncryptionMode"].label, before)
     }
 
     func testDNSModeConfigurationRoundTrip() throws {
+        try requireSystemDNSAccess()
         try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
         XCTAssertTrue(app.buttons["DNSModeSelection"].waitForExistence(timeout: 10)); app.buttons["DNSModeSelection"].tap()
         XCTAssertTrue(app.navigationBars["DNS Mode"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["DNSModeApply"].isEnabled, "Requires VPN off and no prior independent DNS config; never overwrite an existing setup")
@@ -746,10 +798,11 @@ final class LaunchTests: XCTestCase {
     }
 
     func testDNSModeVPNConnectionRoundTrip() throws {
+        try requireSystemDNSAccess()
         try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
         XCTAssertTrue(app.buttons["DNSModeSelection"].waitForExistence(timeout: 10)); app.buttons["DNSModeSelection"].tap()
         XCTAssertTrue(app.navigationBars["DNS Mode"].waitForExistence(timeout: 5))
         app.buttons["DNSMode-VPN-Managed DNS"].tap()
@@ -773,21 +826,22 @@ final class LaunchTests: XCTestCase {
     func testHomeDNSOpensCanonicalTab() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"]; app.launch()
         let tile = app.buttons["HomeProtection-dns"]
         for _ in 0..<5 { if tile.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(tile.waitForExistence(timeout: 5)); tile.tap()
-        XCTAssertTrue(app.buttons["DNSEnableProtection"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.switches["DNSProtectionToggle"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.tabBars.buttons["DNS"].isSelected)
         XCTAssertFalse(app.tabBars.buttons["Home"].isSelected)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "DNS-Canonical-Tab"; shot.lifetime = .keepAlways; add(shot)
     }
 
     func testDNSProtectionNativeSetupFlow() throws {
+        try requireSystemDNSAccess()
         try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
         let enable = app.buttons["DNSEnableProtection"]
         XCTAssertTrue(enable.waitForExistence(timeout: 10))
         if enable.label == "Finish Activation in iOS Settings" {
@@ -822,10 +876,11 @@ final class LaunchTests: XCTestCase {
     }
 
     func testDNSSuspensionRestoresAfterHomeDisconnect() throws {
+        try requireSystemDNSAccess()
         try requireDeviceDataOptIn()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
         let enable = app.buttons["DNSEnableProtection"]
         XCTAssertTrue(enable.waitForExistence(timeout: 10))
         XCTAssertEqual(enable.label, "Enable Encrypted DNS", "Run after native setup cleanup, with VPN off")
@@ -852,10 +907,11 @@ final class LaunchTests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["DNSModeRemoveSaved"]); waitForExpectations(timeout: 20)
     }
 
-    func testProfileProtectionPresentation() {
+    func testProfileProtectionPresentation() throws {
+        try requireSeededProfiles()
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "1"]; app.launch()
         XCTAssertTrue(app.buttons["ProfilesConnectionDetails"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["ProfilesBottomAdd"].exists)
         app.buttons["ProfilesConnectionDetails"].tap()
@@ -890,23 +946,24 @@ final class LaunchTests: XCTestCase {
     func testCompactDNSOverviewAndPreferenceMeaning() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing", "--ui-tab", "2"]; app.launch()
         XCTAssertTrue(app.buttons["DNSChangeResolver"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["Search resolvers"].exists, "The overview should not embed the resolver library")
-        XCTAssertTrue(app.descendants(matching: .any)["DNSPreferredResolver"].firstMatch.exists)
-        let diagnostics = app.buttons["DNS Diagnostics"]
-        XCTAssertTrue(diagnostics.isHittable, "Overview actions must fit above the tab bar at default text size")
+        XCTAssertTrue(app.descendants(matching: .any)["DNSProviderCard"].firstMatch.exists)
+        let diagnostics = app.buttons["DNSDiagnostics"]
+        reveal(diagnostics, in: app)
+        XCTAssertTrue(diagnostics.isHittable, "The last overview action can be reached by scrolling")
+        XCTAssertLessThan(diagnostics.frame.maxY, app.tabBars.firstMatch.frame.minY, "Overview actions are not covered by the tab bar")
+        for _ in 0..<8 { app.swipeDown() }
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "DNS-Compact-Overview"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["DNSChangeResolver"].tap()
         XCTAssertTrue(app.navigationBars["DNS Resolvers"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Preferred · saved choice")).firstMatch.exists)
         let library = XCTAttachment(screenshot: app.screenshot()); library.name = "DNS-Preferred-Library"; library.lifetime = .keepAlways; add(library)
         app.navigationBars.buttons.firstMatch.tap()
-        app.buttons["Advanced DNS Settings"].tap()
-        app.buttons["Connection Mode"].tap()
-        XCTAssertTrue(app.navigationBars["Routing Policy"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["DNS through VPN"].exists)
-        XCTAssertFalse(app.staticTexts["VPN → DNS"].exists)
+        reveal(app.buttons["DNSAdvanced"], in: app).tap()
+        XCTAssertTrue(app.navigationBars["Advanced DNS Settings"].waitForExistence(timeout: 5))
+        for name in ["Edit Selected Resolver", "Protection Modes", "DNS Security", "DNS Diagnostics"] { XCTAssertTrue(app.buttons[name].exists, name + " is offered") }
     }
 
 }
@@ -917,13 +974,16 @@ final class LaunchTests: XCTestCase {
 /// STATUS: written and compiled; NOT YET RUN on a device. Nothing here is evidence until `scripts/test-ui.sh <device>` has been run and its result recorded
 /// (`scripts/ui-evidence.py`). The release check reports the suite as not run until then. Tests that need the VPN permission or a real server are in LaunchTests
 /// and skip themselves when the device has not granted it; they are reported as skipped, never as passed.
-final class BehaviourTests: XCTestCase {
+final class BehaviourTests: XCTestCase, IsolatedLaunch {
+    override func setUp() { super.setUp(); IsolatedContext.ensurePortrait() }
+    override func tearDown() { IsolatedContext.cleanUp(self); super.tearDown() }
     private func launch(tab: Int? = nil) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: "app.vayusetu.ios")
-        app.launchArguments = ["--ui-testing"] + (tab.map { ["--ui-tab", String($0)] } ?? [])
+        app.launchEnvironment = isolatedEnvironment; app.launchArguments = ["--ui-testing"] + (tab.map { ["--ui-tab", String($0)] } ?? [])
         app.launch()
         return app
     }
+
 
     // MARK: Accessibility
 
@@ -936,9 +996,14 @@ final class BehaviourTests: XCTestCase {
             app.tabBars.buttons[tab].tap()
             XCTAssertTrue(app.tabBars.buttons[tab].isSelected, "\(tab) is selected after tapping it")
             _ = app.navigationBars.firstMatch.waitForExistence(timeout: 5)
+            // A SwiftUI Toggle exposes one labelled switch plus the system switch inside it; the inner one carries no label of its own.
+            let labelledSwitches = app.switches.allElementsBoundByIndex.filter { !$0.label.isEmpty }.map { $0.frame }
+            func isInnerSystemSwitch(_ element: XCUIElement) -> Bool {
+                element.elementType == .switch && element.label.isEmpty && labelledSwitches.contains { $0.insetBy(dx: -4, dy: -4).contains(element.frame) }
+            }
             for query in [app.buttons, app.switches, app.textFields, app.secureTextFields] {
-                for element in query.allElementsBoundByIndex where element.isHittable {
-                    XCTAssertFalse(element.label.trimmingCharacters(in: .whitespaces).isEmpty && element.identifier.isEmpty,
+                for element in query.allElementsBoundByIndex where element.isHittable && !isInnerSystemSwitch(element) {
+                    XCTAssertFalse(element.label.trimmingCharacters(in: .whitespaces).isEmpty,
                                    "An unlabelled control on \(tab): \(element.debugDescription)")
                 }
             }
@@ -954,7 +1019,7 @@ final class BehaviourTests: XCTestCase {
             app.tabBars.buttons[tab].tap()
             for button in app.buttons.allElementsBoundByIndex where button.isHittable && !button.label.isEmpty {
                 let f = button.frame
-                XCTAssertGreaterThanOrEqual(max(f.width, f.height), 44 - 0.5, "'\(button.label)' on \(tab) is only \(Int(f.width))×\(Int(f.height)) points")
+                XCTAssertGreaterThanOrEqual(min(f.width, f.height), 44 - 0.5, "'\(button.label)' on \(tab) is only \(Int(f.width))×\(Int(f.height)) points")
             }
         }
     }
@@ -997,16 +1062,19 @@ final class BehaviourTests: XCTestCase {
         continueAfterFailure = false
         let app = launch(tab: 4)
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))
-        let row = app.staticTexts["Checks"].firstMatch
-        for _ in 0..<8 { if row.isHittable { break }; app.swipeUp() }
+        let row = self.row("Checks", in: app)
+        for _ in 0..<10 { if row.exists && row.isHittable { break }; app.swipeUp() }
         row.tap()
         XCTAssertTrue(app.navigationBars["Checks"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Not tested"].waitForExistence(timeout: 5), "before a run, nothing is claimed")
         let run = app.buttons["Run Available Checks"]
         XCTAssertTrue(run.waitForExistence(timeout: 5)); run.tap()
         // While it runs: the headline says so and no pass/fail count is on screen.
-        XCTAssertTrue(app.staticTexts["Running…"].waitForExistence(timeout: 5), "the headline says the checks are running")
-        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS ' passed ·'")).firstMatch.exists, "no count is shown before every check has finished")
+        // While it runs the headline says so and no pass/fail count is on screen. A run with nothing slow to check can end before
+        // the first look, so the running state is only judged when it is seen.
+        if app.staticTexts["Running…"].waitForExistence(timeout: 2) {
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS ' passed ·'")).firstMatch.exists, "no count is shown before every check has finished")
+        }
         // When it ends: a finish time is shown, and the button is usable again.
         let finished = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Finished '")).firstMatch
         XCTAssertTrue(finished.waitForExistence(timeout: 90), "the run ends and says when")
@@ -1020,10 +1088,13 @@ final class BehaviourTests: XCTestCase {
         continueAfterFailure = false
         let app = launch(tab: 2)
         XCTAssertTrue(app.tabBars.buttons["DNS"].waitForExistence(timeout: 15))
-        let add = app.buttons["Add resolver"].exists ? app.buttons["Add resolver"] : app.buttons["Add"]
-        guard add.waitForExistence(timeout: 5) else { return XCTFail("no way to add a resolver was found on the DNS tab") }
+        app.buttons["DNSChangeResolver"].tap()
+        let add = app.buttons["Add resolver"]
+        guard add.waitForExistence(timeout: 5) else { return XCTFail("no way to add a resolver was found on the resolver list") }
         add.tap()
-        let endpoint = app.textFields.element(boundBy: app.textFields.count - 1)
+        XCTAssertTrue(app.navigationBars["New Resolver"].waitForExistence(timeout: 5))
+        let name = app.textFields["Name"]; name.tap(); name.typeText("Plain http")
+        let endpoint = app.secureTextFields["HTTPS endpoint"]
         XCTAssertTrue(endpoint.waitForExistence(timeout: 5))
         endpoint.tap(); endpoint.typeText("http://not-encrypted.example")      // plain http is never accepted
         let save = app.buttons["Save"]

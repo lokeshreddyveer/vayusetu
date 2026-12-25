@@ -29,6 +29,7 @@ extension AppStore {
     }
     /// Tells the Home Screen widget what is on, and only reloads it when that changed.
     func publishWidgetStatus() {
+        guard !StorageContext.isActive else { return }          // a UI-test run must not change what the real widget shows
         let status = WidgetStatus(mode: observedMode.title, vpn: vpnPill == .active, dns: dnsPill == .active, adblock: adblockPill == .active, profile: connectionName)
         var old = WidgetStatus.read(); old.updated = status.updated
         guard old != status else { return }

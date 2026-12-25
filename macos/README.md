@@ -8,8 +8,10 @@ Native SwiftUI app for macOS 14+, with universal Apple Silicon and Intel binarie
 bash scripts/build.sh
 bash scripts/build-vpn.sh
 python3 scripts/verify.py
-bash scripts/release/auto-sign.sh
+bash scripts/release/release.sh      # the supported path: direct Developer ID signing, notarization and verification
 ```
+
+`scripts/release/auto-sign.sh` (Xcode's automatic export) is not the supported path. It needs an App Store Connect key that may use cloud-managed certificates, which the key used for `release.sh` does not allow, and its last stage (`sign.sh`, `prepare.py`, `verify.py`) still expects one Safari extension while the app now has six. Use it only after those scripts are updated.
 
 Preview: dist/VayuSetu.app. VPN host with official WireGuard system extension: dist/VayuSetuVPN.app. The direct Developer ID workflow prepares build/devid/VayuSetu.app and dist/release/VayuSetu-1.0-20-macOS.dmg. These paths identify future build 20 output, not a signed or notarized artifact already produced from this source.
 

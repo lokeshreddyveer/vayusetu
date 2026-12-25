@@ -26,6 +26,15 @@ final class ContentBlockerRequestHandler: NSObject, NSExtensionRequestHandling {
         try? lines.suffix(5).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// Earlier requests left their copies behind. A copy is named "<seconds>-<uuid>.json" when it is made, so its age is read from its name
+    /// (a file's own dates are not used), and copies older than a minute are removed.
+    static func removeStaleSnapshots(in folder: URL, now: Int) {
+        for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
+            let name = url.deletingPathExtension().lastPathComponent
+            if let dash = name.firstIndex(of: "-"), let made = Int(name[..<dash]), now - made > 60 { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
     func beginRequest(with context: NSExtensionContext) {
         NSLog("VayuSetu content blocker \(fileName): request received")
         do {
@@ -39,10 +48,7 @@ final class ContentBlockerRequestHandler: NSObject, NSExtensionRequestHandling {
             // Earlier requests left their copies behind. A copy is named "<seconds>-<uuid>.json" when it is made, so its age is read from its name.
             let tmp = FileManager.default.temporaryDirectory
             let now = Int(Date().timeIntervalSince1970)
-            for url in (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
-                let name = url.deletingPathExtension().lastPathComponent
-                if let dash = name.firstIndex(of: "-"), let made = Int(name[..<dash]), now - made > 60 { try? FileManager.default.removeItem(at: url) }
-            }
+            Self.removeStaleSnapshots(in: tmp, now: now)
             let snapshot = tmp.appendingPathComponent("\(now)-\(UUID().uuidString).json")
             var size = 0
             if FileManager.default.fileExists(atPath: source.path) {

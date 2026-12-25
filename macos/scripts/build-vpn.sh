@@ -13,6 +13,11 @@ if [ ! -f "$GOROOT/.prepared" ]; then
     echo 'Build the iOS extension first to prepare the pinned patched Go runtime.' >&2
     exit 2
 fi
+want_go="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$PWD/../ios/Configuration/BuildTools.json")"
+if [ "$(head -n 1 "$GOROOT/VERSION")" != "$want_go" ] || [ "$(cat "$GOROOT/.prepared")" != "$want_go" ]; then
+    echo "The patched Go runtime is not $want_go. Run ios/scripts/setup.py and build the iOS extension once to rebuild it." >&2
+    exit 2
+fi
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 app='dist/VayuSetuVPN.app'
 ext="$app/Contents/Library/SystemExtensions/app.vayusetu.macos.tunnel.systemextension"
@@ -30,10 +35,11 @@ for arch in arm64 x86_64; do
  done
 xcrun lipo -create build/vpn-arm64/VayuSetuVPN build/vpn-x86_64/VayuSetuVPN -output "$app/Contents/MacOS/VayuSetuVPN"
 xcrun lipo -create build/vpn-arm64/VayuSetuTunnel build/vpn-x86_64/VayuSetuTunnel -output "$ext/Contents/MacOS/VayuSetuTunnel"
+bash scripts/strip-symbols.sh "$app/Contents/MacOS/VayuSetuVPN" "$ext/Contents/MacOS/VayuSetuTunnel"
 python3 scripts/release/package-symbols.py
 python3 scripts/vpn-bundle.py
 cp dist/VayuSetu.app/Contents/Resources/AppIcon.icns "$app/Contents/Resources/"
-cp ../Design/AppIcons/ArtisticBridge/VayuSetu-iOS-1024.png "$app/Contents/Resources/BrandArtwork.png"
+cp Resources/BrandArtwork.png "$app/Contents/Resources/BrandArtwork.png"
 cp ../ios/Configuration/PrivacyInfo.xcprivacy "$app/Contents/Resources/"
 cp ../ios/Configuration/PrivacyInfo.xcprivacy "$ext/Contents/Resources/"
 cp ../ios/Configuration/ThirdPartyNotices.txt "$app/Contents/Resources/"

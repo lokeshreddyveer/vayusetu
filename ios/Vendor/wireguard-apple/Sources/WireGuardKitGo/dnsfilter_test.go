@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"net"
 	"os"
 	"testing"
@@ -21,6 +22,7 @@ func TestSwiftSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkSwiftDigest(t, path, r)
 	if r.count() != 5 {
 		t.Fatalf("expected 5 rules, got %d", r.count())
 	}
@@ -36,6 +38,73 @@ func TestSwiftSnapshot(t *testing.T) {
 	}
 }
 
+// Version 2 of the snapshot adds the security-list sets. The Swift host test writes it when VS_RULE_FIXTURE_V2 is set.
+func TestSwiftSnapshotV2(t *testing.T) {
+	path := os.Getenv("VS_RULE_FIXTURE_V2")
+	if path == "" {
+		t.Skip("VS_RULE_FIXTURE_V2 not set")
+	}
+	r, err := loadRules(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSwiftDigest(t, path, r)
+	if len(r.threatSuffix) != 1 || len(r.threatExact) != 1 {
+		t.Fatalf("expected one threat suffix and one threat exact, got %d and %d", len(r.threatSuffix), len(r.threatExact))
+	}
+	threats := map[string]bool{"malware.test": true, "x.malware.test": true, "exact-threat.org": true, "sub.exact-threat.org": false, "ads.example": false, "notmalware.test": false, "": false}
+	for name, want := range threats {
+		if got := r.isThreat(name); got != want {
+			t.Errorf("isThreat(%q) = %v, want %v", name, got, want)
+		}
+	}
+	decisions := map[string]decision{"ads.example": blocked, "malware.test": blocked, "ok.malware.test": allowed, "exact-threat.org": blocked, "other.test": noMatch}
+	for name, want := range decisions {
+		if got := r.decide(name); got != want {
+			t.Errorf("decide(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// The digest the tunnel reports must equal the identity the Swift side computes for the same snapshot (written next to each fixture).
+func checkSwiftDigest(t *testing.T, path string, r *ruleSet) {
+	t.Helper()
+	want, err := os.ReadFile(path + ".digest")
+	if err != nil {
+		t.Fatalf("the Swift host test wrote no digest next to %s: %v", path, err)
+	}
+	if r.digest != string(want) || len(r.digest) != 16 {
+		t.Errorf("digest %q, Swift identity %q", r.digest, want)
+	}
+}
+
+func TestSwiftSnapshotV3(t *testing.T) {
+	path := os.Getenv("VS_RULE_FIXTURE_V3")
+	if path == "" {
+		t.Skip("VS_RULE_FIXTURE_V3 not set")
+	}
+	r, err := loadRules(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSwiftDigest(t, path, r)
+	if !r.isThreat("malware.test") {
+		t.Error("threat set lost in a version 3 file")
+	}
+	decisions := map[string]decision{"ads.example": allowed, "x.ads.example": allowed, "malware.test": blocked, "ok.malware.test": blocked, "fresh.org": blocked, "a.fresh.org": noMatch}
+	for name, want := range decisions {
+		if got := r.decide(name); got != want {
+			t.Errorf("decide(%q) = %v, want %v", name, got, want)
+		}
+	}
+	data, _ := os.ReadFile(path)
+	cut := t.TempDir() + "/cut"
+	_ = os.WriteFile(cut, data[:len(data)-5], 0o600)
+	if _, err := loadRules(cut); err == nil {
+		t.Error("a truncated version 3 file was accepted")
+	}
+}
+
 func TestRejectsBadSnapshots(t *testing.T) {
 	dir := t.TempDir()
 	for name, data := range map[string][]byte{"junk": []byte("junk"), "short": append(append([]byte{}, rulesMagic...), 1, 0, 0, 0)} {
@@ -44,6 +113,21 @@ func TestRejectsBadSnapshots(t *testing.T) {
 		if _, err := loadRules(p); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
+	}
+	// A version 2 file that is cut short, or whose threat count is inflated, is refused as well.
+	v2 := append(append([]byte{}, rulesMagicV2...), make([]byte, 24)...)
+	binary.LittleEndian.PutUint32(v2[8+4*4:], 1<<30)
+	if err := os.WriteFile(dir+"/v2-inflated", v2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadRules(dir + "/v2-inflated"); err == nil {
+		t.Error("an inflated version 2 threat count must be rejected")
+	}
+	if err := os.WriteFile(dir+"/v2-short", append(append([]byte{}, rulesMagicV2...), 1, 0, 0, 0), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadRules(dir + "/v2-short"); err == nil {
+		t.Error("a short version 2 file must be rejected")
 	}
 	inflated := append(append([]byte{}, rulesMagic...), make([]byte, 16)...)
 	binary.LittleEndian.PutUint32(inflated[8:], 1<<30)
@@ -151,5 +235,47 @@ func TestUpstreamHandles(t *testing.T) {
 	}
 	if _, err := newUpstream(dnsConfig{Resolver: "https://dns.example/q", Bootstrap: []string{"9.9.9.9"}, ViaVPN: true}, nil); err == nil {
 		t.Error("VPN binding without a device must fail")
+	}
+}
+
+// The Swift tests check the same fixture (ios/Tests/Fixtures/precedence.json) through the app's decision paths.
+func TestPrecedenceFixture(t *testing.T) {
+	raw, err := os.ReadFile("../../../../Tests/Fixtures/precedence.json")
+	if err != nil {
+		t.Skip("precedence fixture not found: ", err)
+	}
+	var fixture struct {
+		Cases []struct {
+			Name  string `json:"name"`
+			Rules []struct {
+				Domain, Action, Scope, Tier string
+			} `json:"rules"`
+			Expect map[string]string `json:"expect"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("fixture has no cases")
+	}
+	for _, c := range fixture.Cases {
+		r := &ruleSet{}
+		sets := map[string]*map[uint64]struct{}{
+			"list/block/sub": &r.blockSuffix, "list/block/exact": &r.blockExact, "list/allow/sub": &r.allowSuffix, "list/allow/exact": &r.allowExact,
+			"user/block/sub": &r.userBlockSuffix, "user/block/exact": &r.userBlockExact, "user/allow/sub": &r.userAllowSuffix, "user/allow/exact": &r.userAllowExact,
+		}
+		for _, p := range sets {
+			*p = map[uint64]struct{}{}
+		}
+		for _, rule := range c.Rules {
+			(*sets[rule.Tier+"/"+rule.Action+"/"+rule.Scope])[fnv64(rule.Domain)] = struct{}{}
+		}
+		for host, want := range c.Expect {
+			got := map[decision]string{noMatch: "none", allowed: "allow", blocked: "block"}[r.decide(host)]
+			if got != want {
+				t.Errorf("%s: decide(%q) = %s, want %s", c.Name, host, got, want)
+			}
+		}
 	}
 }

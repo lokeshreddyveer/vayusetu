@@ -42,7 +42,7 @@ struct VSDNSScreen: View {
     @State private var showingMode = false
     @State private var showingActivation = false
     @State private var showingCompatibility = false
-    @AppStorage("dns-vpn-notice-dismissed") private var noticeDismissed = false
+    @AppStorage("dns-vpn-notice-dismissed", store: StorageContext.defaults) private var noticeDismissed = false
     @Environment(\.openDNSTab) private var openDNSTab
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -653,7 +653,7 @@ extension VSDNSScreen {
             HStack {
                 Text("DNS Provider").font(.headline)
                 Spacer()
-                Button("Change") { showingResolvers = true }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                Button { showingResolvers = true } label: { Text("Change").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                     .accessibilityIdentifier("DNSChangeResolver")
             }
             Button { showingResolvers = true } label: {

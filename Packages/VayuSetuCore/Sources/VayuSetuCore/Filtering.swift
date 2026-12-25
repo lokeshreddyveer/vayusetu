@@ -63,13 +63,23 @@ public struct FilterMatch: Sendable {
     public let rule: FilterRule
     public var explanation: String { "\(rule.action == .allow ? "Allow" : "Block") · \(rule.tier == .user ? "User rule" : rule.source) · \(rule.scope.label). User rules take precedence over subscriptions; the most specific rule wins within its tier." }
 }
+/// The one precedence contract for domain rules, used by the in-app explanation, the Safari rule order and (mirrored in
+/// `DNSRuleSnapshot.decide` and the tunnel's Go `decide`, which share the fixture in ios/Tests/Fixtures/precedence.json) the DNS filter:
+///  1. A rule the user wrote beats every rule from a downloaded list.
+///  2. Within the same tier, the rule with the most labels in its domain wins (`ads.cdn.example.com` over `cdn.example.com`).
+///  3. Rules that are equally specific and disagree resolve to allow.
+///  4. A name no rule matches is left alone.
+public enum DomainPrecedence {
+    /// How specific a rule's domain is: its number of labels. An exact and a subdomain rule for the same name are equally specific.
+    public static func specificity(_ domain: String) -> Int { domain.reduce(1) { $0 + ($1 == "." ? 1 : 0) } }
+}
 public enum RuleEngine {
     // Ascending precedence is also the Safari rule order: later rules override earlier ones.
     public static func ordered(_ rules: [FilterRule]) -> [FilterRule] {
         rules.filter { $0.enabled != false }.sorted {
             if $0.tier != $1.tier { return $0.tier == .subscription }
-            if $0.scope != $1.scope { return $0.scope == .domainAndSubdomains }
-            if $0.domain.count != $1.domain.count { return $0.domain.count < $1.domain.count }
+            let a = DomainPrecedence.specificity($0.domain), b = DomainPrecedence.specificity($1.domain)
+            if a != b { return a < b }
             if $0.action != $1.action { return $0.action == .block }
             if $0.source != $1.source { return $0.source > $1.source }
             return $0.id > $1.id
@@ -97,6 +107,8 @@ public enum FilterParser {
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("!") || line.hasPrefix("[") { continue }
             // AdGuard's "||host^|" ends the host; it means the same as "||host^", and "@@||host^|" is the matching exception.
             if line.hasSuffix("^|"), line.hasPrefix("||") || line.hasPrefix("@@||") { line.removeLast() }
+            // "$important" only raises a rule above ordinary exceptions; for a plain host rule it changes nothing a domain filter can express, so the rule stays.
+            if line.hasSuffix("$important"), line.hasPrefix("||") || line.hasPrefix("@@||") { line.removeLast("$important".count) }
             // Page-element rules (`site.com##.ad`, `#@#`, `#?#`, `#$#`, `#%#`) are not domain rules; reading them as one would block the whole site.
             if line.contains("##") || line.contains("#@#") || line.contains("#?#") || line.contains("#$#") || line.contains("#%#") { rejected += 1; continue }
             var domain = line; var scope: FilterScope = .domainAndSubdomains; var action: FilterAction = .block
@@ -168,6 +180,18 @@ public enum SafariRuleCompiler {
     /// Result of fitting a ruleset into Safari's budget.
     public struct Fit: Sendable { public let data: Data; public let applied: Int; public let candidates: Int }
 
+    /// A block for `domain` adds nothing when a blocked parent domain already covers it, unless an allow rule sits between the two
+    /// (block example.com, allow cdn.example.com, block ads.cdn.example.com: the most specific rule wins, so the deeper block still applies).
+    /// An allow for the parent itself also keeps the child: equally specific rules resolve to allow, so the parent block does not apply.
+    static func isCovered(_ domain: String, by parents: Set<String>, exceptions: Set<String>) -> Bool {
+        let parts = domain.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count > 2 else { return false }
+        for start in 1..<(parts.count - 1) where parents.contains(parts[start...].joined(separator: ".")) {
+            for between in 0...start where exceptions.contains(parts[between...].joined(separator: ".")) { return false }
+            return true
+        }
+        return false
+    }
     /// Safari accepts a limited number of rules, DNS does not. Fit what Safari can take without changing what the rules mean:
     /// drop block rules already covered by a blocked parent domain, then, if still over budget, keep all user rules and allow rules
     /// and fill the rest with subscription blocks in order. `content` (page-element hiding and URL-pattern rules) goes in too and counts
@@ -175,13 +199,8 @@ public enum SafariRuleCompiler {
     public static func fit(_ rules: [FilterRule], resourceBlocks: [ResourceBlock] = [], content: ContentRuleSet = ContentRuleSet()) throws -> Fit {
         let active = rules.filter { $0.enabled != false }
         let parents = Set(active.filter { $0.action == .block && $0.scope == .domainAndSubdomains }.map(\.domain))
-        func covered(_ rule: FilterRule) -> Bool {
-            guard rule.action == .block else { return false }
-            let parts = rule.domain.split(separator: ".", omittingEmptySubsequences: false)
-            guard parts.count > 2 else { return false }
-            for start in 1..<(parts.count - 1) where parents.contains(parts[start...].joined(separator: ".")) { return true }
-            return false
-        }
+        let allowed = Set(active.filter { $0.action == .allow }.map(\.domain))
+        func covered(_ rule: FilterRule) -> Bool { rule.action == .block && rule.tier != .user && isCovered(rule.domain, by: parents, exceptions: allowed) }
         var kept = active.filter { !covered($0) }
         var content = content
         let fixed = resourceBlocks.count
@@ -195,9 +214,12 @@ public enum SafariRuleCompiler {
         }
         // The compiled package has a size budget too; shed subscription blocks (then element hiding) until it fits.
         while true {
-            let domainPart: Data? = kept.isEmpty ? nil : try compile(kept)
+            // The user's own rules come last, after the lists' page exceptions, so an exception in a subscription never overrides a user rule.
+            let fromLists = kept.filter { $0.tier != .user }, fromUser = kept.filter { $0.tier == .user }
+            let domainPart: Data? = fromLists.isEmpty ? nil : try compile(fromLists)
+            let userPart: Data? = fromUser.isEmpty ? nil : try compile(fromUser)
             let pre = resourceBlocks.map(\.json) + content.blocks + content.hides
-            if let data = stitch(pre: pre, domain: domainPart, post: content.allows), data.count <= 25_000_000 {
+            if let data = stitch(pre: pre, domain: domainPart, post: content.allows, last: userPart, finally: content.siteAllows), data.count <= 25_000_000 {
                 return Fit(data: data, applied: kept.count + content.count + fixed, candidates: active.count + content.count + fixed)
             }
             let blocks = kept.filter { $0.tier == .subscription && $0.action == .block }
@@ -216,18 +238,28 @@ public enum SafariRuleCompiler {
         out.blocks = Array(set.blocks.prefix(Int(Double(set.blocks.count) * ratio)))
         out.hides = Array(set.hides.prefix(Int(Double(set.hides.count) * ratio)))
         out.allows = Array(set.allows.prefix(Int(Double(set.allows.count) * ratio)))
+        out.siteAllows = set.siteAllows          // a site exception is the user's explicit choice and is never trimmed
         return out
     }
     /// Joins JSON rule text and an already compiled domain package into one array without parsing the large part.
-    static func stitch(pre: [String], domain: Data?, post: [String]) -> Data? {
+    static func stitch(pre: [String], domain: Data?, post: [String], last: Data? = nil, finally: [String] = []) -> Data? {
         var parts: [Data] = []
         if !pre.isEmpty { parts.append(Data(pre.joined(separator: ",").utf8)) }
+        func inner(_ package: Data?) -> Data? {
+            guard let package else { return nil }
+            guard package.count >= 2, package.first == 0x5B, package.last == 0x5D else { return nil }
+            return Data(package.dropFirst().dropLast())
+        }
         if let domain {
-            guard domain.count >= 2, domain.first == 0x5B, domain.last == 0x5D else { return nil }
-            let inner = domain.dropFirst().dropLast()
-            if !inner.isEmpty { parts.append(Data(inner)) }
+            guard let body = inner(domain) else { return nil }
+            if !body.isEmpty { parts.append(body) }
         }
         if !post.isEmpty { parts.append(Data(post.joined(separator: ",").utf8)) }
+        if let last {
+            guard let body = inner(last) else { return nil }
+            if !body.isEmpty { parts.append(body) }
+        }
+        if !finally.isEmpty { parts.append(Data(finally.joined(separator: ",").utf8)) }
         guard !parts.isEmpty else { return placeholder }
         var out = Data("[".utf8)
         for (i, part) in parts.enumerated() { if i > 0 { out.append(0x2C) }; out.append(part) }

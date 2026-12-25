@@ -553,8 +553,8 @@ struct RecoveryRecord: Codable, Identifiable, Equatable {
     /// Runs a system tool and returns what it printed, giving up after `timeout` seconds, or at once if the task is cancelled.
     static func run(_ path: String, _ arguments: [String], timeout: TimeInterval) async -> String {
         final class Box: @unchecked Sendable {
-            let lock = NSLock(); var process: Process?
-            func stop() { lock.lock(); if let p = process, p.isRunning { p.terminate() }; lock.unlock() }
+            let lock = NSLock(); var process: Process?; var stopped = false
+            func stop() { lock.lock(); stopped = true; if let p = process, p.isRunning { p.terminate() }; lock.unlock() }
         }
         let box = Box()
         return await withTaskCancellationHandler {
@@ -562,8 +562,12 @@ struct RecoveryRecord: Codable, Identifiable, Equatable {
                 DispatchQueue.global(qos: .utility).async {
                     let process = Process(); process.executableURL = URL(fileURLWithPath: path); process.arguments = arguments
                     let pipe = Pipe(); process.standardOutput = pipe; process.standardError = pipe
-                    box.lock.lock(); box.process = process; box.lock.unlock()
-                    guard (try? process.run()) != nil else { continuation.resume(returning: ""); return }
+                    // A cancel that arrived before the process existed must still stop it, so the flag is checked under the same lock.
+                    box.lock.lock(); box.process = process
+                    let cancelled = box.stopped
+                    box.lock.unlock()
+                    guard !cancelled, (try? process.run()) != nil else { continuation.resume(returning: ""); return }
+                    box.lock.lock(); if box.stopped, process.isRunning { process.terminate() }; box.lock.unlock()
                     let killer = DispatchWorkItem { box.stop() }
                     DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
                     let data = pipe.fileHandleForReading.readDataToEndOfFile()

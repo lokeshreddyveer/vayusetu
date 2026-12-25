@@ -26,6 +26,8 @@ enum Page: String, CaseIterable, Identifiable {
         guard url.scheme == "vayusetu", url.host == "protection" else { return }
         let parts = url.pathComponents.filter { $0 != "/" }
         guard parts.count == 2 else { return }
+        // A link that starts the app arrives before the saved tunnel state is read. Deciding "is it on?" from an empty state would skip the question.
+        let stateKnown = await store.tunnel.waitUntilReady()
         // One request for both, so the app plans a single start instead of two in a row. `both/on` is VPN + DNS; `both/off` stops the network side.
         if parts[0] == "both" {
             if parts[1] == "on" {
@@ -36,7 +38,7 @@ enum Page: String, CaseIterable, Identifiable {
             }
             else if parts[1] == "off" {
                 let running = store.observedSelection.target
-                if running.vpn || running.dns || store.networkActive { guard LinkConfirmation.approve("turn off the VPN and encrypted DNS", for: url) else { return } }
+                if !stateKnown || running.vpn || running.dns || store.networkActive { guard LinkConfirmation.approve("turn off the VPN and encrypted DNS", for: url) else { return } }
                 await store.powerOffNetwork(source: "link")
             }
             return
@@ -52,7 +54,7 @@ enum Page: String, CaseIterable, Identifiable {
         guard let wanted = ProtectionRequestPolicy.linkValue(parts[1], control: control, observed: store.observedSelection.target) else { return }
         let running = store.observedSelection.target
         let isOn = control == .vpn ? running.vpn : control == .dns ? running.dns : running.adblock
-        if !wanted, isOn, !LinkConfirmation.approve("turn off \(parts[0] == "adblock" ? "ad blocking" : parts[0] == "dns" ? "encrypted DNS" : "the VPN")", for: url) { return }
+        if (!wanted && isOn) || (!stateKnown && parts[1] != "on"), !LinkConfirmation.approve("\(!stateKnown && parts[1] == "toggle" ? "toggle" : "turn off") \(parts[0] == "adblock" ? "ad blocking" : parts[0] == "dns" ? "encrypted DNS" : "the VPN")", for: url) { return }
         if pill == .adblock { await store.setPill(pill, enabled: wanted, source: "link") }
         else {
             await withCheckedContinuation { continuation in
@@ -66,7 +68,7 @@ enum Page: String, CaseIterable, Identifiable {
         MenuBarExtra { MenuControls(store: store, extensions: extensions, filter: filterClient) } label: {
             MenuBarLabel(store: store, tunnel: store.tunnel, filter: filterClient)
         }
-        .commands { CommandGroup(replacing: .appInfo) { Button("About VayuSetu") { NSApplication.shared.orderFrontStandardAboutPanel(options: [.applicationName: "VayuSetu", .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown", .credits: NSAttributedString(string: "By R3dby · Native VPN and encrypted DNS control center")]) } } }
+        .commands { CommandGroup(replacing: .appInfo) { Button("About VayuSetu") { NSApplication.shared.orderFrontStandardAboutPanel(options: [.applicationName: "VayuSetu", .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown", .credits: NSAttributedString(string: "By Reddy Apps · Native VPN and encrypted DNS control center")]) } } }
     }
 }
 
@@ -98,7 +100,7 @@ struct DesktopView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $visibility) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) { MacBrandArtwork().frame(width: 38, height: 38).clipShape(RoundedRectangle(cornerRadius: 10)); VStack(alignment: .leading, spacing: 3) { Text("VayuSetu").font(.headline); Text("By R3dby").font(.caption2).foregroundStyle(.secondary) } }.padding(.horizontal, 18).padding(.top, 22)
+                HStack(spacing: 10) { MacBrandArtwork().frame(width: 38, height: 38).clipShape(RoundedRectangle(cornerRadius: 10)); VStack(alignment: .leading, spacing: 3) { Text("VayuSetu").font(.headline); Text("By Reddy Apps").font(.caption2).foregroundStyle(.secondary) } }.padding(.horizontal, 18).padding(.top, 22)
                 List(Page.primary, selection: $selection) { page in Label(page.rawValue, systemImage: page.icon).padding(.vertical, 6).tag(page) }.listStyle(.sidebar).scrollIndicators(.hidden)
                 Label(store.connectionLabel, systemImage: "circle.fill").font(.caption.weight(.medium)).foregroundStyle(store.connectionTint).padding(20).animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: store.connectionLabel)
             }.navigationSplitViewColumnWidth(min: 185, ideal: 210, max: 260)
@@ -171,6 +173,7 @@ struct DesktopView: View {
             filterClient.startPolling()
             DomainHistoryStore.shared.startCollecting(tunnel: tunnel)
             extensions.checkComponents()
+            store.filtering.republishDNSRulesIfFormatIsOlder()
             wifi.current = { NetworkRulePlanner.current(vpn: store.vpnPill == .active || store.vpnPill == .pending, dns: store.dnsPill == .active || store.dnsPill == .pending) }
             wifi.apply = { decision in
                 store.protectionNotice = decision.reason

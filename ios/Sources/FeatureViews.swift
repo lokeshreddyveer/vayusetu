@@ -32,6 +32,7 @@ struct BackupPanel: View {
             SecureField("Backup password · 12+ characters", text: $password).textContentType(.newPassword)
             SecureField("Type the password again", text: $confirmation).textContentType(.newPassword)
             if !confirmation.isEmpty, confirmation != password { Text("The two passwords differ.").font(.caption).foregroundStyle(.orange).accessibilityLabel("The two passwords differ.") }
+            if confirmation.isEmpty, password.utf8.count >= 12 { Text("Type the password again to export. Restoring needs only the password.").font(.caption).foregroundStyle(.secondary) }
             if !password.isEmpty, password.utf8.count < 12 { Text("Use at least 12 characters.").font(.caption).foregroundStyle(.orange) }
             HStack {
                 Button("Export Backup", systemImage: "square.and.arrow.up") { exportBackup() }.disabled(password != confirmation)

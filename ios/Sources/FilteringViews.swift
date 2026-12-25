@@ -6,9 +6,9 @@ struct VSFilteringScreen: View {
     @ObservedObject var tunnel: TunnelController
     @ObservedObject var network: NetworkDiagnostics
     @StateObject private var diagnostics = FilteringDiagnostics()
-    @AppStorage("filter-test-ads") private var ads = "doubleclick.net"
-    @AppStorage("filter-test-trackers") private var trackers = "www.google-analytics.com"
-    @AppStorage("filter-test-malware") private var malware = "malware.testcategory.com"
+    @AppStorage("filter-test-ads", store: StorageContext.defaults) private var ads = "doubleclick.net"
+    @AppStorage("filter-test-trackers", store: StorageContext.defaults) private var trackers = "www.google-analytics.com"
+    @AppStorage("filter-test-malware", store: StorageContext.defaults) private var malware = "malware.testcategory.com"
     @State private var selected: Set<UUID> = []
     @State private var reference: UUID? = Self.builtinReference
     /// A public, unfiltered resolver offered as the comparison point so the check works without setting anything up.

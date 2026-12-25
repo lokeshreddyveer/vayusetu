@@ -70,13 +70,15 @@ preflight() {
     fi
     for f in scripts/build-vpn.sh scripts/release/sign-devid.sh scripts/release/notarize.sh tools/verify-release.sh tools/check-versions.py "$version_file"; do [[ -f "$f" ]] || bad "$f"; done
     [[ -f "$root/ios/build/patched-go/.prepared" ]] || bad "the prepared Go runtime (build the iOS extension once, see build-vpn.sh)"
+    want_go="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$root/ios/Configuration/BuildTools.json")"
+    [[ "$(head -n 1 "$root/ios/build/patched-go/VERSION" 2>/dev/null)" == "$want_go" && "$(cat "$root/ios/build/patched-go/.prepared" 2>/dev/null)" == "$want_go" ]] || bad "the patched Go runtime to be $want_go (run ios/scripts/setup.py, then build the iOS extension once)"
     python3 tools/check-versions.py >/dev/null || bad "consistent versions (run macos/tools/check-versions.py)"
     for table in IPv4.bin IPv6.bin; do [[ -s "Resources/Geo/$table" ]] || bad "Resources/Geo/$table (country lookup table; run scripts/build-geo.py)"; done
     local free_kb; free_kb="$(df -k . | awk 'NR==2{print $4}')"
     [[ "$free_kb" -gt 5000000 ]] || bad "5 GB of free disk space (have $((free_kb/1048576)) GB)"
     if [[ -e "$dmg" ]]; then echo "NOTE  $dmg already exists and will be replaced" >&2; fi
     pgrep -f "scripts/build-vpn.sh" >/dev/null && bad "no other build running (build-vpn.sh is running)"
-    pgrep -f "bash scripts/build.sh" >/dev/null && bad "no other build running (build.sh is running)"
+    pgrep -f "scripts/build\\.sh( |$)" >/dev/null && bad "no other build running (build.sh is running)"
     local changes; changes="$(cd "$root" && git status --porcelain | wc -l | tr -d ' ')"
     if [[ "$changes" != "0" ]]; then
         if [[ $allow_dirty -eq 1 ]]; then echo "NOTE  $changes uncommitted change(s): this build will be marked dirty and cannot be cleared for release" >&2
@@ -112,6 +114,8 @@ step vpn      bash scripts/build-vpn.sh
 step sign     bash scripts/release/sign-devid.sh
 [[ -f "$dmg" ]] || fail "signing finished but $dmg was not produced (the name comes from $version_file)"
 step notarize bash scripts/release/notarize.sh "$dmg"
+# The next build overwrites build/symbols, so this release keeps its own copy beside the disk image (matched to it by UUID).
+rm -rf "${dmg%.dmg}-symbols" && cp -R build/symbols "${dmg%.dmg}-symbols"
 echo "done" >> "$status"
 
 # What this artifact was built from, written beside it so anyone can check that a disk image and a commit belong together.
@@ -130,6 +134,14 @@ record = {
     "built": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     "tools": {"xcode": run("xcodebuild", "-version").replace("\n", " "), "swift": run("swift", "--version").splitlines()[0], "macOS": platform.mac_ver()[0],
               "go": run(root + "/ios/build/patched-go/bin/go", "version"), "machine": platform.machine()},
+}
+# Inputs that git does not hold (they are ignored files): the geo tables and the patched Go runtime the tunnel library was built with.
+import glob, os
+def digest(path): return hashlib.sha256(open(path, "rb").read()).hexdigest()
+record["inputs"] = {
+    "geo": {os.path.basename(f): digest(f) for f in sorted(glob.glob("Resources/Geo/*")) if os.path.isfile(f)},
+    "goToolchain": {"version": open(root + "/ios/build/patched-go/VERSION").readline().strip(), "archiveSha256": json.load(open(root + "/ios/Configuration/BuildTools.json"))["sha256"]},
+    "goPatchedRuntime": {name: digest(root + "/ios/build/patched-go/src/runtime/" + name) for name in ("sys_darwin.go", "sys_darwin_amd64.s", "sys_darwin_arm64.s")},
 }
 open(dmg + ".source.json", "w").write(json.dumps(record, indent=2) + "\n")
 print("source record:", dmg + ".source.json", "commit", record["commit"][:10], "dirty" if record["dirty"] else "clean")

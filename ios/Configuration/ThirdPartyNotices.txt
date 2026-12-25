@@ -103,7 +103,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 The Go project also grants an additional patent right (PATENTS file in each module).
 
 
---- The Go programming language runtime and standard library, go1.27.2 (patched runtime for the continuous clock) · BSD 3-Clause ---
+--- The Go programming language runtime and standard library, go1.27.5 (patched runtime for the continuous clock) · BSD 3-Clause ---
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without

@@ -253,7 +253,7 @@ struct ConnectionEvent: Codable, Identifiable {
 
 enum LocalFiles {
     static func url(_ name: String) -> URL {
-        let directory = (Bundle.main.object(forInfoDictionaryKey: "VayuStorageDirectory") as? String) ?? "VayuSetu"
+        let directory = StorageContext.directory((Bundle.main.object(forInfoDictionaryKey: "VayuStorageDirectory") as? String) ?? "VayuSetu")
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(directory).appendingPathComponent(name)
     }
     static func write(_ data: Data, to url: URL) throws {

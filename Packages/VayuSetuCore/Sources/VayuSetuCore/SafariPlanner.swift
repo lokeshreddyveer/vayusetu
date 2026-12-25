@@ -64,7 +64,7 @@ public enum SafariRulesetPlanner {
         // A website exception turns every earlier rule off on that site's pages, in every extension.
         if !siteExceptions.isEmpty {
             let rules = siteExceptions.compactMap(siteException)
-            for id in SafariExtensionID.allCases { out[id, default: ContentRuleSet()].allows += rules }
+            for id in SafariExtensionID.allCases { out[id, default: ContentRuleSet()].siteAllows += rules }
         }
         return out
     }
@@ -81,15 +81,13 @@ public enum SafariRulesetPlanner {
     /// Most useful first. A domain that several lists agree on is almost always a real, common ad or tracker host, so agreement ranks
     /// first; then whole-domain rules before exact hosts; then shorter names. (Length alone is a poor guide: doubleclick.net is
     /// longer than most throwaway tracker hosts but matters far more.)
-    private static func ranked(_ rules: [FilterRule], counts: [String: Int]) -> [FilterRule] {
+    /// A name this many enabled lists agree on is treated as a well-known ad or tracker host.
+    static let agreedByLists = 3
+    private static func ranked(_ rules: [FilterRule], counts: [String: Int], lists: [String: Int]) -> [FilterRule] {
         func key(_ r: FilterRule) -> String { r.domain + "|" + r.scope.rawValue }
-        /// Names (or the parent domain of names) that most blocklists agree on always rank above everything else.
-        func weight(_ r: FilterRule) -> Int {
-            var base = counts[key(r)] ?? 1
-            let parts = r.domain.split(separator: ".", omittingEmptySubsequences: false)
-            for start in parts.indices where parts.count - start >= 2 && SafariRankBoost.domains.contains(parts[start...].joined(separator: ".")) { base += 100; break }
-            return base
-        }
+        /// Names that at least `agreedByLists` different enabled lists name (in either list format) always rank above everything else.
+        /// The boost comes from the lists the user has turned on; nothing is shipped in the app for it.
+        func weight(_ r: FilterRule) -> Int { (counts[key(r)] ?? 1) + ((lists[r.domain] ?? 0) >= agreedByLists ? 100 : 0) }
         // Weights and lengths are worked out once per rule: computing them inside the comparator costs minutes on a large list.
         let decorated = rules.map { (rule: $0, weight: weight($0), length: $0.domain.count) }
         return decorated.sorted { a, b in
@@ -99,44 +97,61 @@ public enum SafariRulesetPlanner {
             return a.rule.domain < b.rule.domain
         }.map(\.rule)
     }
+    /// The user's own rules lead, so trimming a full extension and spilling its overflow only ever drops list rules first.
+    private static func userFirst(_ rules: [FilterRule]) -> [FilterRule] { rules.filter { $0.tier == .user } + rules.filter { $0.tier != .user } }
     /// Where blocks that do not fit their own extension go: extensions with the most spare room, in this order.
     private static let spillOrder: [SafariExtensionID] = [.annoyances, .social, .custom, .privacy, .security, .ads]
 
     /// Dedupes, keeps the best rules in each extension's budget, and moves overflow into extensions that have room, so a big Ads
     /// list uses the idle extensions instead of being cut off. Exceptions (allow rules) stay in every extension.
     public static func balance(_ plan: [SafariExtensionID: [FilterRule]], resourceBlockCount: Int = 0, contentCounts: [SafariExtensionID: Int] = [:], budget: Int = SafariRuleCompiler.fitBudget) -> [SafariExtensionID: [FilterRule]] {
-        var exceptions: [FilterRule] = []; var seenAllow = Set<String>()
-        var blocks: [SafariExtensionID: [FilterRule]] = [:]; var seen = Set<String>()
+        var exceptions: [FilterRule] = []; var seenAllow = Set<String>(); var allowAt: [String: Int] = [:]
+        var blocks: [SafariExtensionID: [FilterRule]] = [:]; var seen = Set<String>(); var placed: [String: (SafariExtensionID, Int)] = [:]
         var counts: [String: Int] = [:]
-        for id in SafariExtensionID.allCases { for rule in plan[id] ?? [] where rule.action == .block { counts[rule.domain + "|" + rule.scope.rawValue, default: 0] += 1 } }
+        var namedBy: [String: Set<String>] = [:]      // which lists name each domain, in either format; the user's own rules are not a list
+        for id in SafariExtensionID.allCases {
+            for rule in plan[id] ?? [] where rule.action == .block {
+                counts[rule.domain + "|" + rule.scope.rawValue, default: 0] += 1
+                if rule.tier != .user { namedBy[rule.domain, default: []].insert(rule.source) }
+            }
+        }
+        let agreement = namedBy.mapValues(\.count)
         for id in SafariExtensionID.allCases {
             for rule in plan[id] ?? [] {
                 let key = rule.domain + "|" + rule.scope.rawValue
-                if rule.action == .allow { if seenAllow.insert(key).inserted { exceptions.append(rule) } }
-                else if seen.insert(key).inserted { blocks[id, default: []].append(rule) }
+                if rule.action == .allow {
+                    if seenAllow.insert(key).inserted { exceptions.append(rule); allowAt[key] = exceptions.count - 1 }
+                    else if rule.tier == .user, let at = allowAt[key], exceptions[at].tier != .user { exceptions[at] = rule }   // the user's copy is the one that counts
+                }
+                else if seen.insert(key).inserted { blocks[id, default: []].append(rule); placed[key] = (id, (blocks[id] ?? []).count - 1) }
+                else if rule.tier == .user, let at = placed[key], blocks[at.0]?[at.1].tier != .user {
+                    // The user's own block takes the place of a list's copy, so a list exception that follows the lists' blocks cannot cancel it.
+                    blocks[at.0]?[at.1] = rule
+                }
             }
         }
         // A rule for a name that a blocked parent domain already covers adds nothing, in whichever extension the parent is.
         let parents = Set(blocks.values.flatMap { $0 }.filter { $0.scope == .domainAndSubdomains }.map(\.domain))
+        let allowed = Set(exceptions.map(\.domain))
         func covered(_ rule: FilterRule) -> Bool {
-            let parts = rule.domain.split(separator: ".", omittingEmptySubsequences: false)
-            guard parts.count > 2 else { return false }
-            for start in 1..<(parts.count - 1) where parents.contains(parts[start...].joined(separator: ".")) { return true }
-            return false
+            guard rule.tier != .user else { return false }
+            // An exact rule beside a whole-domain block for the same name adds nothing either.
+            if rule.scope == .exact, parents.contains(rule.domain), !allowed.contains(rule.domain) { return true }
+            return SafariRuleCompiler.isCovered(rule.domain, by: parents, exceptions: allowed)
         }
         for id in SafariExtensionID.allCases { blocks[id] = (blocks[id] ?? []).filter { !covered($0) } }
         func room(_ id: SafariExtensionID) -> Int { max(0, budget - exceptions.count - (id == .custom ? resourceBlockCount : 0) - min(contentCounts[id] ?? 0, budget / 2 * 3)) }
         var overflow: [FilterRule] = []
         for id in SafariExtensionID.allCases {
-            var list = ranked(blocks[id] ?? [], counts: counts)
+            var list = userFirst(ranked(blocks[id] ?? [], counts: counts, lists: agreement))
             if list.count > room(id) { overflow.append(contentsOf: list[room(id)...]); list = Array(list[..<room(id)]) }
             blocks[id] = list
         }
-        for rule in ranked(overflow, counts: counts) {
+        for rule in userFirst(ranked(overflow, counts: counts, lists: agreement)) {
             guard let target = spillOrder.first(where: { (blocks[$0]?.count ?? 0) < room($0) }) else { break }
             blocks[target, default: []].append(rule)
         }
-        return Dictionary(uniqueKeysWithValues: SafariExtensionID.allCases.map { ($0, (blocks[$0] ?? []) + (blocks[$0]?.isEmpty == false || $0 == .custom && resourceBlockCount > 0 ? exceptions : [])) })
+        return Dictionary(uniqueKeysWithValues: SafariExtensionID.allCases.map { ($0, (blocks[$0] ?? []) + (blocks[$0]?.isEmpty == false || $0 == .custom && resourceBlockCount > 0 || (contentCounts[$0] ?? 0) > 0 ? exceptions : [])) })
     }
 
     /// Compiles every extension's slice. Resource-type blocks (fonts, images, scripts) live in Custom.

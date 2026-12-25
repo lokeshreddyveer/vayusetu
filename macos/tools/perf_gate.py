@@ -98,9 +98,10 @@ def ensure_app():
 
 def link(path):
     ensure_app()
-    try: token = open(os.path.expanduser("~/Library/Application Support/VayuSetuVPN/link-token")).read().strip()
-    except OSError: token = ""      # without it the app asks before turning anything off
-    subprocess.run(["open", "vayusetu://protection/" + path + "?token=" + token])
+    signed = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "sign-link.py"), "vayusetu://protection/" + path],
+                            capture_output=True, text=True)
+    # without a signed link the app asks before turning anything off
+    subprocess.run(["open", signed.stdout.strip() or "vayusetu://protection/" + path])
 
 
 def wait(limit, test, step=0.25):

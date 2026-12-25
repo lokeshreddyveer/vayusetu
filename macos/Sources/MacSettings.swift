@@ -133,7 +133,7 @@ struct MacSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
                     MacBrandArtwork().frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) { Text("VayuSetu").font(.system(size: 14, weight: .semibold)); Text("By R3dby · version \(version)\(build.isEmpty ? "" : " (\(build))")").font(.system(size: 12)).foregroundStyle(.secondary) }
+                    VStack(alignment: .leading, spacing: 2) { Text("VayuSetu").font(.system(size: 14, weight: .semibold)); Text("By Reddy Apps · version \(version)\(build.isEmpty ? "" : " (\(build))")").font(.system(size: 12)).foregroundStyle(.secondary) }
                 }
                 Divider()
                 link("Acknowledgements", "WireGuard and the filter lists", icon: "heart") { VSCheckDetail(title: "Acknowledgements", explanation: "VayuSetu uses the WireGuard backend. Credentials are retained in the Keychain.", output: notices) }

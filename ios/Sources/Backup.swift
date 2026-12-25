@@ -7,7 +7,7 @@ struct ConfigurationBackup: Codable, Sendable {
     struct VPN: Codable, Sendable { let name: String; let configuration: String }
     struct DNS: Codable, Sendable { let name: String; let endpoint: String; var bootstrapAddresses: [String]? = nil }
     struct ProfileMetadata: Codable, Sendable { let name: String; let kind: String }
-    struct RuleMetadata: Codable, Sendable { let domain: String; let action: String; let scope: String; let enabled: Bool }
+    struct RuleMetadata: Codable, Sendable { let domain: String; let action: String; let scope: String; let enabled: Bool; var source: String? = nil }
     struct ListMetadata: Codable, Sendable { let name: String; let url: String? }
     var nativeIKEv2: [ManualVPNDraft]? = nil
     var metadata: [ProfileMetadata]? = nil
@@ -71,12 +71,14 @@ enum BackupCrypto {
     }
     static func decrypt(_ data: Data, password: String) throws -> ConfigurationBackup {
         guard data.count <= 12_000_000 else { throw AppIssue(message: "Backup exceeds the 12 MB file limit.") }
+        let envelope: Envelope
+        do { envelope = try JSONDecoder().decode(Envelope.self, from: data) }
+        catch { throw AppIssue(message: "This is not a VayuSetu backup file, or it is damaged.") }
+        // The envelope is checked before the password is used, so a newer format is not blamed on the password.
+        guard envelope.version == 1, envelope.rounds == rounds, envelope.salt.count == 32, envelope.sealed.count <= 8_000_028 else { throw AppIssue(message: "Unsupported backup format. It may come from a newer version.") }
         let plain: Data
-        do {
-            let envelope = try JSONDecoder().decode(Envelope.self, from: data)
-            guard envelope.version == 1, envelope.rounds == rounds, envelope.salt.count == 32, envelope.sealed.count <= 8_000_028 else { throw AppIssue(message: "Unsupported backup format.") }
-            plain = try AES.GCM.open(AES.GCM.SealedBox(combined: envelope.sealed), using: key(password: password, salt: envelope.salt), authenticating: magic + envelope.salt)
-        } catch { throw AppIssue(message: "Could not open backup. Check the password and file integrity.") }
+        do { plain = try AES.GCM.open(AES.GCM.SealedBox(combined: envelope.sealed), using: key(password: password, salt: envelope.salt), authenticating: magic + envelope.salt) }
+        catch { throw AppIssue(message: "Could not open backup. Check the password and file integrity.") }
         // The password was right: anything wrong from here on is the content, and says so instead of blaming the password.
         let backup: ConfigurationBackup
         do { backup = try JSONDecoder().decode(ConfigurationBackup.self, from: plain) }

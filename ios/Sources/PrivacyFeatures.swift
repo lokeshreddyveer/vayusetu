@@ -22,7 +22,7 @@ enum ActivityPeriodStore {
     static let key = "activity.period", customStartKey = "activity.custom.start", customEndKey = "activity.custom.end"
     /// The range chosen for the custom period; the last 7 days until the user picks one.
     static var customRange: ClosedRange<Date>? {
-        let defaults = UserDefaults.standard
+        let defaults = StorageContext.defaults
         let now = Date()
         let from = (defaults.object(forKey: customStartKey) as? Double).map { Date(timeIntervalSince1970: $0) } ?? now.addingTimeInterval(-6 * 86400)
         let to = (defaults.object(forKey: customEndKey) as? Double).map { Date(timeIntervalSince1970: $0) } ?? now
@@ -76,7 +76,7 @@ final class PrivacyDatabase {
     }
     static let retentionKey = "local-events-retention-days"
     /// The days events are kept: 1, 7 or 30. Anything else stored reads as 7.
-    static func retentionDays(_ chosen: Int = UserDefaults.standard.integer(forKey: retentionKey)) -> Int { [1, 7, 30].contains(chosen) ? chosen : 7 }
+    static func retentionDays(_ chosen: Int = StorageContext.defaults.integer(forKey: retentionKey)) -> Int { [1, 7, 30].contains(chosen) ? chosen : 7 }
     /// Removes events older than the retention setting, and any beyond the newest 200. Called when an event is recorded, when the store is opened,
     /// the moment the setting changes, and when events are read, so shortening the period takes effect at once and not at the next event.
     @discardableResult
@@ -206,7 +206,7 @@ struct FilterConfiguration: Codable {
     /// Version of the list parser that produced the stored rules. Version 1 read page-element lines as whole-site blocks, so those lists are fetched again.
     var parserVersion: Int? = nil
     static let currentParserVersion = 2
-    static let currentCompilerVersion = 5
+    static let currentCompilerVersion = 6
     /// Distinct rules across everything switched on, worked out when the settings are saved (counting them on every redraw would be slow).
     var uniqueRules: Int? = nil
     /// Resource classes Safari should refuse everywhere ("font", "image", "script").
@@ -306,7 +306,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
     private var packageDirectory: URL? {
         guard let group = Bundle.main.object(forInfoDictionaryKey: "VayuAppGroup") as? String,
               let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
-        return container
+        return StorageContext.container(container)
     }
     private func fileURL(_ id: SafariExtensionID) -> URL? { packageDirectory?.appendingPathComponent(id.fileName) }
     func identifier(for id: SafariExtensionID) -> String { (Bundle.main.bundleIdentifier ?? "app.vayusetu.ios") + "." + id.bundleSuffix }
@@ -331,7 +331,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         packageReady = needed.allSatisfy { extensionStates[$0]?.reloaded == true }
     }
     init() {
-        if UserDefaults.standard.integer(forKey: "safari.fitBudget") > 0 { SafariRuleCompiler.fitBudget = UserDefaults.standard.integer(forKey: "safari.fitBudget") }
+        if StorageContext.defaults.integer(forKey: "safari.fitBudget") > 0 { SafariRuleCompiler.fitBudget = StorageContext.defaults.integer(forKey: "safari.fitBudget") }
         do {
             database = try PrivacyDatabase()
             if let data = try database?.read() {
@@ -354,8 +354,8 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
                     stored.parserVersion = FilterConfiguration.currentParserVersion; oldBlob = true
                 }
                 if refetch { needsRefetch = stored.subscriptions.filter { $0.enabled && $0.content == nil && $0.rules.isEmpty && FilterCatalog.entry(forURL: $0.url).map { _ in true } == true }.map(\.id) }
-                defer { if oldBlob { try? persist(configuration) } }
-                guard stored.version == 1, stored.effective.count <= FilterParser.combinedLimit else { throw FilteringIssue.capacity }
+                // The compact rewrite happens only after this data was accepted; a refusal must never write the defaults over what is saved.
+                guard stored.version == 1, stored.uniqueEffectiveCount <= FilterParser.combinedLimit else { throw FilteringIssue.capacity }
                 // Rules a person typed are re-checked; downloaded rules were validated when they were parsed and are not re-parsed on every launch.
                 for rule in stored.rules { guard try FilterDomain.normalize(rule.domain) == rule.domain else { throw FilteringIssue.invalidDomain } }
                 var migrated = stored
@@ -369,6 +369,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
                 // An install that already switched lists on keeps its own selection; one with nothing on gets the preinstalled four.
                 if migrated.defaultsEnabled == nil { migrated.defaultsEnabled = migrated.subscriptions.contains(where: \.enabled) }
                 configuration = migrated; lastReload = migrated.latestReload
+                if oldBlob { try? persist(configuration) }
             } else { configuration.defaultsEnabled = false }
             if let directory = packageDirectory {
                 let journalURL = directory.appendingPathComponent("safari-update-journal.json")
@@ -409,7 +410,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
             if state.enabled != true { state.reloaded = false }
             // Safari keeps a loaded blocker across app launches. If it acknowledged this exact package earlier and the extension is
             // still switched on, it is still loaded: no need to show "not loaded" or to reload six large rule sets at every launch.
-            else if !state.reloaded, let signature = packageSignature(id), UserDefaults.standard.string(forKey: "safari.ack." + id.rawValue) == signature { state.reloaded = true }
+            else if !state.reloaded, let signature = packageSignature(id), StorageContext.defaults.string(forKey: "safari.ack." + id.rawValue) == signature { state.reloaded = true }
             extensionStates[id] = state
         }
         observedAt = Date(); recomputeAggregates()
@@ -445,10 +446,14 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         }
     }
     static let siteExceptionSource = "Website exception"
+    /// A Website Exception is an allow rule for a whole site; any other action or scope is an ordinary user rule, whatever label it carries.
+    static func ruleSource(_ source: String, action: FilterAction, scope: FilterScope) -> String {
+        source == siteExceptionSource && action == .allow && scope == .domainAndSubdomains ? siteExceptionSource : "User"
+    }
     func upsertRule(id: String?, domain: String, action: FilterAction, scope: FilterScope, enabled: Bool, source: String = "User") async {
         await exclusive { [self] in
         do {
-            let rule = try FilterRule(id: id ?? UUID().uuidString, domain: domain, action: action, scope: scope, source: source, enabled: enabled)
+            let rule = try FilterRule(id: id ?? UUID().uuidString, domain: domain, action: action, scope: scope, source: source == "User" ? source : Self.ruleSource(source, action: action, scope: scope), enabled: enabled)
             var draft = configuration
             if let index = draft.rules.firstIndex(where: { $0.id == rule.id }) { draft.rules[index] = rule } else { draft.rules.append(rule) }
             try await commit(draft)
@@ -457,11 +462,11 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
     }
     // MARK: DNS activity (Safari's blocker reports nothing, so this is DNS filtering only)
     @Published private(set) var statsRevision = 0
-    private func counted(_ key: String) -> UInt64 { UInt64(UserDefaults.standard.integer(forKey: key)) }
+    private func counted(_ key: String) -> UInt64 { UInt64(StorageContext.defaults.integer(forKey: key)) }
     /// Feed the tunnel's cumulative counters; only the increase since the last sample is stored. A lower value means the tunnel restarted.
     func ingest(_ counters: DNSOnlyCounters?) {
         guard let counters, let database else { return }
-        func delta(_ now: UInt64, _ key: String) -> UInt64 { let before = counted(key); UserDefaults.standard.set(Int(now), forKey: key); return now >= before ? now - before : now }
+        func delta(_ now: UInt64, _ key: String) -> UInt64 { let before = counted(key); StorageContext.defaults.set(Int(now), forKey: key); return now >= before ? now - before : now }
         let requests = delta(counters.queries, "activity.counted.queries"), blocked = delta(counters.blocked, "activity.counted.blocked"), threats = delta(counters.threats, "activity.counted.threats")
         guard requests > 0 || blocked > 0 else { return }
         let b = Int(min(blocked, requests == 0 ? blocked : max(requests, blocked)))
@@ -557,7 +562,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
     func setRulesPerExtension(_ value: Int) async {
         await exclusive { [self] in
         let clamped = min(max(value, 10_000), 100_000)
-        UserDefaults.standard.set(clamped, forKey: "safari.fitBudget"); SafariRuleCompiler.fitBudget = clamped
+        StorageContext.defaults.set(clamped, forKey: "safari.fitBudget"); SafariRuleCompiler.fitBudget = clamped
         await reload()
         }
     }
@@ -642,7 +647,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         guard let normal = try? FilterDomain.normalize(host) else { message = "Enter a website such as example.com."; return nil }
         // Rule that wins for this name (user rules beat lists, specific beats general).
         let match = try? RuleEngine.match(normal, rules: configuration.effective)
-        let exception = configuration.rules.first { $0.source == FilteringController.siteExceptionSource && $0.enabled != false && (normal == $0.domain || normal.hasSuffix("." + $0.domain)) }
+        let exception = configuration.rules.first { $0.isSiteException && $0.enabled != false && (normal == $0.domain || normal.hasSuffix("." + $0.domain)) }
 
         // DNS
         let decision = dnsRuleSnapshot().decide(normal)
@@ -658,9 +663,17 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         if let exception { return WebsiteCheck(host: normal, safari: .init(title: "Allowed", detail: "You turned blocking off for \(exception.domain).", blocked: false), dns: dns) }
         let sources = configuration.subscriptions.filter(\.enabled).map { SafariRulesetPlanner.Source(url: $0.url, rules: $0.rules, content: $0.content ?? ContentRuleSet()) }
         let userRules = configuration.rules.filter { $0.enabled != false }
-        let kept = await Task.detached(priority: .userInitiated) { SafariRulesetPlanner.balance(SafariRulesetPlanner.plan(sources: sources, userRules: userRules)) }.value
+        let siteExceptionDomains = configuration.rules.filter { $0.isSiteException && $0.enabled != false }.map(\.domain)
+        let resourceCount = (configuration.resourceBlocks ?? []).compactMap(SafariRuleCompiler.ResourceBlock.init(rawValue:)).count
+        let kept = await Task.detached(priority: .userInitiated) {
+            SafariRulesetPlanner.balance(SafariRulesetPlanner.plan(sources: sources, userRules: userRules), resourceBlockCount: resourceCount,
+                                         contentCounts: SafariRulesetPlanner.planContent(sources: sources, siteExceptions: siteExceptionDomains).mapValues(\.count))
+        }.value
         var holder: SafariExtensionID?
-        for (id, rules) in kept where rules.contains(where: { $0.action == .block && (normal == $0.domain || ($0.scope == .domainAndSubdomains && normal.hasSuffix("." + $0.domain))) }) { holder = id; break }
+        // The extension that holds the winning rule itself (not just any block that happens to cover the name).
+        if let winner = match?.rule, winner.action == .block {
+            holder = SafariExtensionID.allCases.first { id in kept[id]?.contains { $0.action == .block && $0.domain == winner.domain && $0.scope == winner.scope } == true }
+        }
         let lists = await compiledRuleListsForTest()
         var live = "unknown"
         if !lists.isEmpty {
@@ -669,13 +682,15 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
             await removeTestRuleLists()
         }
         var safari: WebsiteCheck.Verdict
-        if let holder, let rule = match?.rule {
+        if let holder, let rule = match?.rule, rule.action == .block {
             safari = .init(title: "Blocked", detail: "\(rule.domain) from \(listName(forSource: rule.source)) is in the \(holder.title) extension.", blocked: true)
             if live == "allowed" { safari = .init(title: "Not blocked", detail: "The rule is in the \(holder.title) extension, but the site still loaded in the live check. Safari may not have loaded that extension yet.", blocked: false) }
-        } else if let rule = match?.rule, rule.action == .block {
+        } else if live != "blocked", let rule = match?.rule, rule.action == .block {
             safari = .init(title: "Not blocked in Safari", detail: "\(rule.domain) is on \(listName(forSource: rule.source)), but Safari’s limit left it out. DNS filtering still blocks it.", blocked: false)
         } else if live == "blocked" {
             safari = .init(title: "Blocked", detail: "A page rule blocks this site in Safari.", blocked: true)
+        } else if let rule = match?.rule, rule.action == .allow {
+            safari = .init(title: "Allowed", detail: "A rule from \(listName(forSource: rule.source)) lets \(normal) through in Safari.", blocked: false)
         } else {
             safari = .init(title: "Not blocked", detail: "No Safari rule matches \(normal)." , blocked: false)
         }
@@ -710,22 +725,19 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
     /// Compiles enabled lists and user rules into the snapshot the DNS tunnel reads. Independent of Safari state.
     /// The compiled DNS filter, built from what is switched on. Also used to tell, in the adblock test, which names DNS filtering blocks.
     func dnsRuleSnapshot() -> DNSRuleSnapshot {
-        var snapshot = DNSRuleSnapshot()
         // Rules from security lists are also tagged so the counters can separate threats from ads and trackers.
         let securityLists = Set(configuration.subscriptions.filter { FilterCatalog.entry(forURL: $0.url)?.category == .malwarePhishing }.map { $0.id.uuidString })
-        for rule in configuration.effective where rule.enabled != false {
-            let value = DNSRuleSnapshot.hash(rule.domain)
-            if rule.action == .block, securityLists.contains(rule.source) {
-                if rule.scope == .exact { snapshot.threatExact.insert(value) } else { snapshot.threatSuffix.insert(value) }
-            }
-            switch (rule.action, rule.scope) {
-            case (.block, .domainAndSubdomains): snapshot.blockSuffix.insert(value)
-            case (.block, .exact): snapshot.blockExact.insert(value)
-            case (.allow, .domainAndSubdomains): snapshot.allowSuffix.insert(value)
-            case (.allow, .exact): snapshot.allowExact.insert(value)
-            }
+        let entries = configuration.effective.filter { $0.enabled != false }.map {
+            DNSRuleSnapshot.Entry(domain: $0.domain, user: $0.tier == .user, block: $0.action == .block, exact: $0.scope == .exact, source: $0.source)
         }
-        return snapshot
+        return DNSRuleSnapshot.build(from: entries, securityLists: securityLists)
+    }
+    /// A rules file written before user rules had their own sets holds them as list rules, so the tunnel would rank a Website Exception
+    /// below a list. Writes the file again once, at launch, when it is in an older format and user rules exist.
+    func republishDNSRulesIfFormatIsOlder() {
+        guard writable, configuration.rules.contains(where: { $0.enabled != false }), let url = DNSRuleStore.url,
+              let head = try? FileHandle(forReadingFrom: url).read(upToCount: 8), head != DNSRuleSnapshot.magicV3 else { return }
+        publishDNSRulesReportingFailure()
     }
     /// Background publishes (list toggles, updates) have no caller to throw to; a failure must still be visible, not silent.
     func publishDNSRulesReportingFailure() {
@@ -733,8 +745,11 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         catch { record("DNS filter rules could not be published; the running DNS tunnel keeps its previous rules"); message = "DNS filter rules could not be updated. Try Update Filter Lists again." }
     }
     @discardableResult func publishDNSRules() throws -> Int {
-        let snapshot = dnsRuleSnapshot()
-        guard snapshot.count <= DNSRuleSnapshot.maximumRules else { throw FilteringIssue.capacity }
+        var snapshot = dnsRuleSnapshot()
+        // Security-list blocks are stored a second time as threat tags. When the tags push the file over the readers' cap, drop the tags
+        // (the threat counter then counts those blocks as ads) rather than publish a file the tunnel would refuse.
+        if snapshot.storedCount > DNSRuleSnapshot.maximumRules { snapshot.threatSuffix = []; snapshot.threatExact = [] }
+        guard snapshot.storedCount <= DNSRuleSnapshot.maximumRules else { throw FilteringIssue.capacity }
         try DNSRuleStore.write(snapshot)
         onDNSRulesPublished?()
         return snapshot.count
@@ -822,7 +837,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         do {
             guard data.count <= FilterParser.byteLimit else { throw FilteringIssue.tooLarge }
             let raw = try JSONDecoder().decode([FilterRule].self, from: data)
-            let sanitized = try raw.map { try FilterRule(domain: $0.domain, action: $0.action, scope: $0.scope, enabled: $0.enabled != false) }
+            let sanitized = try raw.map { try FilterRule(domain: $0.domain, action: $0.action, scope: $0.scope, source: Self.ruleSource($0.source, action: $0.action, scope: $0.scope), enabled: $0.enabled != false) }
             var draft = configuration; draft.rules.append(contentsOf: sanitized); try await commit(draft)
         } catch { message = "Rule import failed. Validate its JSON, domain scopes and ruleset size. Previous rules preserved." }
     }
@@ -830,8 +845,14 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         var draft = configuration
         for item in backup.rules ?? [] {
             guard let action = FilterAction(rawValue: item.action), let scope = FilterScope(rawValue: item.scope) else { throw FilteringIssue.invalidDomain }
-            let rule = try FilterRule(domain: item.domain, action: action, scope: scope, enabled: item.enabled)
-            if !draft.rules.contains(where: { $0.domain == rule.domain && $0.action == rule.action && $0.scope == rule.scope }) { draft.rules.append(rule) }
+            let rule = try FilterRule(domain: item.domain, action: action, scope: scope, source: Self.ruleSource(item.source ?? "User", action: action, scope: scope), enabled: item.enabled)
+            if let index = draft.rules.firstIndex(where: { $0.domain == rule.domain && $0.action == rule.action && $0.scope == rule.scope }) {
+                // The same rule is already here; a restored Website Exception still upgrades it, keeping its id and switch.
+                let have = draft.rules[index]
+                if rule.source == Self.siteExceptionSource, have.source != rule.source {
+                    draft.rules[index] = FilterRule(trustedID: have.id, domain: have.domain, action: have.action, scope: have.scope, tier: have.tier, source: rule.source, enabled: have.enabled)
+                }
+            } else { draft.rules.append(rule) }
         }
         for item in backup.lists ?? [] {
             guard let url = item.url else { continue } // Source-free names are shown in the restore summary; never guess a private endpoint.
@@ -924,7 +945,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         let sources = next.safariDesired ? next.subscriptions.filter(\.enabled).map { SafariRulesetPlanner.Source(url: $0.url, rules: $0.rules, content: $0.content ?? ContentRuleSet()) } : []
         let userRules = next.safariDesired ? next.rules.filter { $0.enabled != false } : []
         let blocks = next.safariDesired ? (next.resourceBlocks ?? []).compactMap(SafariRuleCompiler.ResourceBlock.init(rawValue:)) : []
-        let siteExceptions = next.safariDesired ? next.rules.filter { $0.action == .allow && $0.source == FilteringController.siteExceptionSource && $0.enabled != false }.map(\.domain) : []
+        let siteExceptions = next.safariDesired ? next.rules.filter { $0.isSiteException && $0.enabled != false }.map(\.domain) : []
         var compiled: [SafariExtensionID: SafariRulesetPlanner.Compiled] = [:]
         do {
             compiled = try await Task.detached(priority: .utility) { try SafariRulesetPlanner.compileAll(SafariRulesetPlanner.plan(sources: sources, userRules: userRules), resourceBlocks: blocks, content: SafariRulesetPlanner.planContent(sources: sources, siteExceptions: siteExceptions)) }.value
@@ -1082,6 +1103,8 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         #endif
     }
     func reloadSafari(_ id: SafariExtensionID, timeout: Double = 45) async throws {
+        // The extensions read the installed app's rules and write its logs; a UI-test run must not trigger them.
+        guard !StorageContext.isActive else { throw AppIssue(message: "Safari rules are not reloaded during UI tests.") }
         final class Once: @unchecked Sendable { let lock = NSLock(); var done = false; func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true } }
         let once = Once(); let identifier = identifier(for: id)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -1096,7 +1119,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
             }
         }
         // Remember which exact package Safari acknowledged, so a relaunch can tell it is still loaded.
-        if let signature = packageSignature(id) { UserDefaults.standard.set(signature, forKey: "safari.ack." + id.rawValue) }
+        if let signature = packageSignature(id) { StorageContext.defaults.set(signature, forKey: "safari.ack." + id.rawValue) }
     }
     /// Identifies the published rules file by size and modification time; a rebuild changes it, which invalidates the acknowledgement.
     private func packageSignature(_ id: SafariExtensionID) -> String? {
@@ -1109,7 +1132,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
     /// The period events are kept. Shortening it removes what is now outside it immediately.
     func setEventRetention(_ days: Int) {
         let kept = PrivacyDatabase.retentionDays(days)
-        UserDefaults.standard.set(kept, forKey: PrivacyDatabase.retentionKey)
+        StorageContext.defaults.set(kept, forKey: PrivacyDatabase.retentionKey)
         eventRetention = kept
         purgeExpiredEvents(refresh: true)
     }
@@ -1157,6 +1180,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
     }
     @discardableResult func enable(endpoint: String, bootstrap: [String]) async -> Bool {
         if let refreshTask { await refreshTask.value }
+        guard !StorageContext.isActive else { message = "Encrypted DNS is not available during UI tests."; return false }   // the one system DNS entry belongs to the installed app
         guard !busy else { return false }; busy = true; defer { busy = false }
         do {
             guard let database else { throw AppIssue(message: "Privacy configuration storage is unavailable.") }
@@ -1197,6 +1221,7 @@ private final class HTTPSListDelegate: NSObject, URLSessionTaskDelegate {
         } catch { operationError = Date(); message = "Independent DNS recovery needs attention. Review DNS configuration; no fallback was enabled."; return false }
     }
     @discardableResult func disable(preservingPreference: Bool = false) async -> Bool {
+        guard !StorageContext.isActive else { message = "Encrypted DNS is not available during UI tests."; return false }
         if let refreshTask { await refreshTask.value }
         for _ in 0..<50 { if !busy { break }; try? await Task.sleep(for: .milliseconds(100)) }
         guard !busy else { message = "DNS operation is still completing. Disable VayuSetu manually in system DNS settings."; return false }; busy = true; defer { busy = false }
@@ -1295,6 +1320,7 @@ enum FilterBackgroundRefresh {
     static let identifier = "app.vayusetu.ios.filter-refresh"
     /// Asks iOS to wake the app roughly every 12 hours. iOS decides the actual time.
     static func schedule() {
+        guard !StorageContext.isActive else { return }          // the refresh slot belongs to the installed app
         #if os(iOS)
         let request = BGAppRefreshTaskRequest(identifier: identifier)
         request.earliestBeginDate = Date().addingTimeInterval(12 * 3600)
@@ -1317,4 +1343,9 @@ final class LoadWaiter: NSObject, WKNavigationDelegate {
     private func finish() { continuation?.resume(); continuation = nil }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish() }
+}
+
+extension FilterRule {
+    /// The rules the Website Exceptions screen manages: whole-site allows the user created there.
+    var isSiteException: Bool { source == FilteringController.siteExceptionSource && action == .allow && scope == .domainAndSubdomains }
 }

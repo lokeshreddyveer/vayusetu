@@ -54,7 +54,7 @@ block_kind() {
   else echo "not-blocked"; fi
 }
 is_blocked() { local k; k="$(block_kind "$1")"; [ "$k" != "not-blocked" ] && { echo "$(date +%T) $1 $k" >> "$BLOCK_LOG"; return 0; }; return 1; }
-link()      { open "vayusetu://protection/$1/$2?token=$(cat "$HOME/Library/Application Support/VayuSetuVPN/link-token" 2>/dev/null)"; }
+link()      { local signed; signed="$(python3 "$(dirname "$0")/sign-link.py" "vayusetu://protection/$1/$2")" || { echo "cannot sign the link: start VayuSetu once so it creates its link key" >&2; exit 65; }; open "$signed"; }
 
 wait_for() { # wait_for <seconds> <command...>
   local limit=$1; shift; local t=0

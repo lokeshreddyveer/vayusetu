@@ -18,7 +18,7 @@ import AppKit
     @Published var autoReconnect = true
     @Published var notificationsEnabled = false
     private var notificationPermissionRequestID = UUID()
-    @Published var usageBudgetMB = 0 { didSet { UserDefaults.standard.set(usageBudgetMB, forKey: "usage-budget-mb") } }
+    @Published var usageBudgetMB = 0 { didSet { StorageContext.defaults.set(usageBudgetMB, forKey: "usage-budget-mb") } }
     private var usageAlerted = false
     @Published var allowLAN = false
     /// The backup encrypted resolver for the next connection, set by the store; nil means none.
@@ -36,8 +36,8 @@ import AppKit
     private var sessionStart: Date?
     private var sessionStartedAt: ContinuousClock.Instant?
     private var sessionElapsedOffset: Int64 = 0
-    @Published var retryLimit = 3 { didSet { UserDefaults.standard.set(retryLimit, forKey: "retry-limit") } }
-    @Published var connectionTimeout = 30 { didSet { UserDefaults.standard.set(connectionTimeout, forKey: "connection-timeout") } }
+    @Published var retryLimit = 3 { didSet { StorageContext.defaults.set(retryLimit, forKey: "retry-limit") } }
+    @Published var connectionTimeout = 30 { didSet { StorageContext.defaults.set(connectionTimeout, forKey: "connection-timeout") } }
     private var retryPolicy: RetryPolicy { RetryPolicy(maximumAttempts: retryLimit) }
     private var pathAvailable = true
     private var pathSignature = ""
@@ -57,20 +57,58 @@ import AppKit
     @Published var stats: TunnelStats? { didSet { noteResolverSample(); ensureRulesDelivered() } }
     /// Readings of the tunnel's resolver counters, newest last, for the current session only.
     private(set) var resolverSamples: [ResolverSample] = []
+    /// Whether the running tunnel was started with DNS filtering on (a tunnel started without it holds no rules by design). Learned from
+    /// the saved tunnel secret, so it is also right for a tunnel that was already running when the app was opened or updated.
+    private var filteringKnown: Bool?
+    private func filteringRequested() -> Bool {
+        if let known = filteringKnown { return known }
+        let secret = (try? Vault.get("active-tunnel")).flatMap { try? JSONDecoder().decode(TunnelSecret.self, from: $0) }
+        let value = secret?.filtering == true
+        filteringKnown = value
+        return value
+    }
     #if os(macOS)
     private var rulesResendAt = Date.distantPast
     private var rulesResends = 0
+    /// How many rules the app last handed the tunnel, and the identity (a short hash) of that exact set. A tunnel that reports a different
+    /// number or a different identity did not take them (an older component cannot read a newer rules file, or still holds a previous set
+    /// of the same size).
+    private var rulesSent = 0
+    private var rulesSentIdentity = ""
+    private var rulesSentAny = false
+    private var identityNoted = false
+    private var unreadableNoted = false
     /// The Mac tunnel cannot read the app's rules file, so the app hands it the rules in a message, once when it connects and once more three
     /// seconds later. If neither arrived (the message is sent without any reply), the tunnel answers every lookup unfiltered and DNS never
-    /// verifies. The tunnel reports how many rules it holds, so when that is zero while this app has rules to give, send them again, five
-    /// seconds apart and at most eight times, and write each try in the connection log.
+    /// verifies. The tunnel reports how many rules it holds and a short identity of them, so when they differ from what the app sent (or, after an empty
+    /// set was sent, it still holds rules), send again, five seconds apart and at most eight times, and write each try in the connection log.
     private func ensureRulesDelivered() {
-        guard status == .connected, let counters = stats?.dnsCounters, counters.rules == 0, rulesResends < 8,
-              Date().timeIntervalSince(rulesResendAt) > 5, DNSRuleStore.hasRules else { return }
+        guard status == .connected, filteringRequested(), let counters = stats?.dnsCounters else { return }
+        // The count alone cannot tell two different snapshots apart, so the tunnel also reports an identity for what it holds. A tunnel
+        // from before that field existed reports none: with the same count that is noted once (its component may be older) and not resent.
+        let state = counters.rulesDelivery(count: rulesSent, identity: rulesSentIdentity, sentAny: rulesSentAny)
+        if state == .identityUnknown, !identityNoted {
+            identityNoted = true
+            record("The tunnel holds \(rulesSent) DNS filter rules, the number the app sent, but its component is older and cannot say whether they are the same rules. Switching protection off and on again lets macOS replace it.", severity: .warning, category: "dns")
+        }
+        if state == .held || state == .identityUnknown { rulesResends = 0; rulesFailureLogged = false; return }
+        if rulesResends >= 8 { noteRulesNotDelivered(); return }
+        // An unreadable rules file cannot be sent again; reloadDNSRules says so once and sends nothing, so no "try n of 8" is counted for it.
+        guard DNSRuleStore.loadIfReadable() != nil else { reloadDNSRules(); return }
+        // With nothing to send there is normally nothing to resend, except an empty set the tunnel did not take (it still holds the old rules).
+        let clearing = rulesSentAny && rulesSent == 0 && state == .different
+        guard Date().timeIntervalSince(rulesResendAt) > 5, DNSRuleStore.hasRules || clearing else { return }
         rulesResendAt = Date(); rulesResends += 1
-        record("The tunnel holds no DNS filter rules; sending them again (try \(rulesResends) of 8).", severity: .warning, category: "dns")
+        let held = Int(counters.rules)
+        record(held == 0 ? "The tunnel holds no DNS filter rules; sending them again (try \(rulesResends) of 8)." : clearing ? "The tunnel still holds \(held) DNS filter rules after the app turned filtering lists off; sending the empty set again (try \(rulesResends) of 8)." : "The tunnel holds \(held) DNS filter rules, not the \(rulesSent) rules the app sent (or a different set of them); sending them again (try \(rulesResends) of 8).", severity: .warning, category: "dns")
         reloadDNSRules()
     }
+    private func noteRulesNotDelivered() {
+        guard rulesResends >= 8, !rulesFailureLogged else { return }
+        rulesFailureLogged = true
+        record(rulesSent == 0 ? (Int(stats?.dnsCounters?.rules ?? 0) > 0 ? "The tunnel still holds DNS filter rules after the app turned its lists off." : "The tunnel holds no DNS filter rules and the app has none to send.") : "The tunnel still does not hold the app's DNS filter rules. Its component may be older than the app: switching protection off and on again lets macOS replace it.", severity: .error, category: "dns")
+    }
+    private var rulesFailureLogged = false
     #else
     private func ensureRulesDelivered() {}
     #endif
@@ -133,9 +171,9 @@ import AppKit
     private var providerID: String { (Bundle.main.bundleIdentifier ?? "app.vayusetu.ios") + ".tunnel" }
     init() {
         restoreHistory()
-        usageBudgetMB = max(0, min(100_000, UserDefaults.standard.integer(forKey: "usage-budget-mb")))
-        retryLimit = max(1, min(10, UserDefaults.standard.object(forKey: "retry-limit") as? Int ?? 3))
-        connectionTimeout = max(10, min(120, UserDefaults.standard.object(forKey: "connection-timeout") as? Int ?? 30))
+        usageBudgetMB = max(0, min(100_000, StorageContext.defaults.integer(forKey: "usage-budget-mb")))
+        retryLimit = max(1, min(10, StorageContext.defaults.object(forKey: "retry-limit") as? Int ?? 3))
+        connectionTimeout = max(10, min(120, StorageContext.defaults.object(forKey: "connection-timeout") as? Int ?? 30))
         let logURL = LocalFiles.url("connection-events.json")
         if FileManager.default.fileExists(atPath: logURL.path) {
             do {
@@ -143,9 +181,9 @@ import AppKit
                 events = Array(structuredEvents.prefix(100).map(\.display))
             } catch { logWritable = false; message = "Stored logs could not be read; the original file has been preserved." }
         }
-        notificationsEnabled = UserDefaults.standard.bool(forKey: "connection-notifications")
-        autoReconnect = UserDefaults.standard.object(forKey: "auto-reconnect") as? Bool ?? true
-        allowLAN = UserDefaults.standard.bool(forKey: "allow-lan")
+        notificationsEnabled = StorageContext.defaults.bool(forKey: "connection-notifications")
+        autoReconnect = StorageContext.defaults.object(forKey: "auto-reconnect") as? Bool ?? true
+        allowLAN = StorageContext.defaults.bool(forKey: "allow-lan")
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
             let signature = "\(available)-\(path.usesInterfaceType(.wifi))-\(path.usesInterfaceType(.cellular))-\(path.usesInterfaceType(.wiredEthernet))-\(path.supportsIPv4)-\(path.supportsIPv6)"
@@ -223,6 +261,38 @@ import AppKit
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601
         return (try? encoder.encode(structuredEvents)).flatMap { String(data: $0, encoding: .utf8) } ?? "Report unavailable."
     }
+    /// A saved WireGuard or local-DNS entry that belongs to this run. A UI-test run sees only the entries it made itself,
+    /// and a normal run never sees (or removes) those, so the installed app's own VPN entries are untouchable from a test.
+    private func sharesProvider(_ manager: NETunnelProviderManager) -> Bool {
+        (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID
+    }
+    /// In a UI-test run: another entry of this app is on, so starting a test tunnel would make iOS switch it off.
+    private func displacesInstalledTunnel(_ all: [NETunnelProviderManager]) async -> Bool {
+        guard StorageContext.isActive else { return false }
+        let packet = all.contains { item in
+            guard sharesProvider(item), !ours(item) else { return false }
+            return item.isEnabled || item.isOnDemandEnabled || [.connected, .connecting, .reasserting].contains(item.connection.status)
+        }
+        if packet { return true }
+        // The installed app's native IKEv2 entry is switched off by iOS and macOS too when another VPN starts.
+        let native = NEVPNManager.shared(); try? await native.loadFromPreferences()
+        return native.isEnabled || native.isOnDemandEnabled || [.connected, .connecting, .reasserting].contains(native.connection.status)
+    }
+    private func ours(_ manager: NETunnelProviderManager) -> Bool {
+        guard sharesProvider(manager), let proto = manager.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+        return StorageContext.owns(proto.providerConfiguration)
+    }
+    #if DEBUG
+    private static var entryPrefix: String { StorageContext.isActive ? "VayuSetu UITest · " : "VayuSetu · " }
+    #else
+    private static var entryPrefix: String { "VayuSetu · " }
+    #endif
+    /// True once the saved tunnel state has been read, or false if that takes longer than `timeout`.
+    func waitUntilReady(timeout: TimeInterval = 5) async -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while !ready && Date() < end { try? await Task.sleep(for: .milliseconds(50)) }
+        return ready
+    }
     func load() async {
         defer { ready = true }
         guard Self.available else { return }
@@ -230,7 +300,7 @@ import AppKit
             let all = try await NETunnelProviderManager.loadAllFromPreferences()
             #if os(macOS)
             // Remove secrets written by older builds before an unattended restart can reuse them.
-            for owned in all where (owned.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID {
+            for owned in all where ours(owned) {
                 guard let saved = owned.protocolConfiguration as? NETunnelProviderProtocol else { continue }
                 var configuration = saved.providerConfiguration ?? [:]
                 let legacyValue = configuration.removeValue(forKey: "secret")
@@ -255,13 +325,13 @@ import AppKit
             }
             savedPreferencesSanitized = true
             #endif
-            let wireguard = all.first { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID }
+            let wireguard = all.first { ours($0) }
             let native = NEVPNManager.shared()
             try? await native.loadFromPreferences()
-            let ownedNative = native.localizedDescription?.hasPrefix("VayuSetu IKEv2 · ") == true && native.protocolConfiguration is NEVPNProtocolIKEv2
+            let ownedNative = !StorageContext.isActive && native.localizedDescription?.hasPrefix("VayuSetu IKEv2 · ") == true && native.protocolConfiguration is NEVPNProtocolIKEv2
             let nativeRunning = [.connected, .connecting, .reasserting, .disconnecting].contains(native.connection.status)
             let wireguardRunning = wireguard.map { [.connected, .connecting, .reasserting, .disconnecting].contains($0.connection.status) } ?? false
-            manager = ownedNative && nativeRunning ? native : wireguardRunning ? wireguard : ownedNative && UserDefaults.standard.string(forKey: "last-vpn-adapter") == "IKEv2" ? native : wireguard
+            manager = ownedNative && nativeRunning ? native : wireguardRunning ? wireguard : ownedNative && StorageContext.defaults.string(forKey: "last-vpn-adapter") == "IKEv2" ? native : wireguard
             protocolName = manager?.protocolConfiguration is NEVPNProtocolIKEv2 ? "IKEv2" : "WireGuard"
             if protocolName == "IKEv2" {
                 configuredProfile = native.localizedDescription?.components(separatedBy: " · ").last.flatMap(UUID.init(uuidString:))
@@ -312,7 +382,7 @@ import AppKit
                 if lookupsOn { Task { try? await Task.sleep(for: .seconds(2)); self.pushLookupSetting() } }
                 if domainCounting { Task { try? await Task.sleep(for: .seconds(2)); self.pushDomainSetting() } }
                 #if os(macOS)
-                rulesResends = 0; rulesResendAt = Date()
+                rulesResends = 0; rulesResendAt = Date(); filteringKnown = nil; rulesSentAny = false; identityNoted = false; rulesFailureLogged = false
                 reloadDNSRules()   // the root tunnel cannot read this user's App Group file, so hand it the rules
                 Task { try? await Task.sleep(for: .seconds(3)); self.reloadDNSRules() }   // once more: the tunnel may not have been ready for the first message
                 #endif
@@ -342,7 +412,7 @@ import AppKit
         notificationPermissionRequestID = requestID
         if !enabled {
             notificationsEnabled = false
-            UserDefaults.standard.set(false, forKey: "connection-notifications")
+            StorageContext.defaults.set(false, forKey: "connection-notifications")
             let center = UNUserNotificationCenter.current()
             center.removePendingNotificationRequests(withIdentifiers: ["connection-status"])
             center.removeDeliveredNotifications(withIdentifiers: ["connection-status"])
@@ -355,7 +425,7 @@ import AppKit
                 // over its delayed completion.
                 guard notificationPermissionRequestID == requestID else { return }
                 notificationsEnabled = granted
-                UserDefaults.standard.set(notificationsEnabled, forKey: "connection-notifications")
+                StorageContext.defaults.set(notificationsEnabled, forKey: "connection-notifications")
                 if !notificationsEnabled { message = "Connection notifications are disabled. Allow them in system notification settings." }
             } catch {
                 guard notificationPermissionRequestID == requestID else { return }
@@ -396,7 +466,10 @@ import AppKit
         let operationID = lifecycleID
         let mgr: NETunnelProviderManager
         do {
-            let owned = try await NETunnelProviderManager.loadAllFromPreferences().filter { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID }
+            let all = try await NETunnelProviderManager.loadAllFromPreferences()
+            // Only one tunnel of this app can be on, so a test connection would switch off the installed app's own one.
+            if await displacesInstalledTunnel(all) { wantedConnection = false; stage = .blocked; message = "A VPN of the installed app is on. UI tests do not connect while it is."; return }
+            let owned = all.filter { ours($0) }
             mgr = owned.first(where: { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["profileID"] as? String == profile.id.uuidString }) ?? owned.first ?? NETunnelProviderManager()
         } catch { wantedConnection = false; stage = .failed; message = "Could not load the saved WireGuard configuration. Retry after unlocking the device."; return }
         let oldProtocol = mgr.protocolConfiguration?.copy() as? NEVPNProtocol
@@ -405,7 +478,7 @@ import AppKit
             oldSecret = try Vault.get("active-tunnel"); secretRead = true
             setupStep = "load-native-preferences"
             let native = NEVPNManager.shared(); try await native.loadFromPreferences()
-            if native.localizedDescription?.hasPrefix("VayuSetu IKEv2 · ") == true {
+            if !StorageContext.isActive, native.localizedDescription?.hasPrefix("VayuSetu IKEv2 · ") == true {
                 guard ![NEVPNStatus.connected, .connecting, .reasserting, .disconnecting].contains(native.connection.status) else { throw AppIssue(message: "The native VPN is still active. Disconnect it first.") }
                 if native.isOnDemandEnabled || native.isEnabled {
                     setupStep = "disable-native-adapter"
@@ -440,7 +513,7 @@ import AppKit
             #else
             let pinned = text
             #endif
-            let secret = try JSONEncoder().encode(TunnelSecret(wireguard: pinned, resolver: resolver, mode: mode, requireNativeIPv6: requireNativeIPv6, resolverBootstrapAddresses: bootstrapAddresses.isEmpty ? nil : try ResolverBootstrap.validated(bootstrapAddresses), requireStrictRouting: strictRouting, filtering: filtering ? true : nil, dnsUpstreamDirect: dnsUpstreamDirect ? true : nil, applyResolver: applyResolver ? nil : false, fallbackResolver: fallbackDNS?.endpoint, fallbackBootstrapAddresses: (fallbackDNS?.bootstrap.isEmpty ?? true) ? nil : fallbackDNS?.bootstrap))
+            filteringKnown = filtering; let secret = try JSONEncoder().encode(TunnelSecret(wireguard: pinned, resolver: resolver, mode: mode, requireNativeIPv6: requireNativeIPv6, resolverBootstrapAddresses: bootstrapAddresses.isEmpty ? nil : try ResolverBootstrap.validated(bootstrapAddresses), requireStrictRouting: strictRouting, filtering: filtering ? true : nil, dnsUpstreamDirect: dnsUpstreamDirect ? true : nil, applyResolver: applyResolver ? nil : false, fallbackResolver: fallbackDNS?.endpoint, fallbackBootstrapAddresses: (fallbackDNS?.bootstrap.isEmpty ?? true) ? nil : fallbackDNS?.bootstrap))
             stage = .preparing
             if mgr.isOnDemandEnabled {
                 mgr.isOnDemandEnabled = false
@@ -452,14 +525,14 @@ import AppKit
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = providerID; proto.serverAddress = profile.endpoints.first ?? "WireGuard"
             proto.passwordReference = try Vault.reference("active-tunnel")
-            proto.providerConfiguration = ["profileID": profile.id.uuidString, "mode": mode.rawValue]
+            proto.providerConfiguration = StorageContext.tagged(["profileID": profile.id.uuidString, "mode": mode.rawValue])
             proto.disconnectOnSleep = false
             // Strict routing requests iOS capture during tunnel reassertion; documented OS exceptions remain.
             proto.includeAllNetworks = mode == .vpnFirst && strictRouting
             RoutingSecurityPolicy.apply(to: proto, strict: strictRouting, allowLAN: allowLAN)
-            UserDefaults.standard.set(allowLAN, forKey: "allow-lan")
-            UserDefaults.standard.set(autoReconnect, forKey: "auto-reconnect")
-            mgr.protocolConfiguration = proto; mgr.localizedDescription = "VayuSetu · \(profile.name)"
+            StorageContext.defaults.set(allowLAN, forKey: "allow-lan")
+            StorageContext.defaults.set(autoReconnect, forKey: "auto-reconnect")
+            mgr.protocolConfiguration = proto; mgr.localizedDescription = Self.entryPrefix + profile.name
             #if os(macOS)
             let effectiveOnDemand = false // On-demand starts have no in-memory secret.
             mgr.isEnabled = true; mgr.isOnDemandEnabled = false; mgr.onDemandRules = []
@@ -481,7 +554,7 @@ import AppKit
                   RoutingSecurityPolicy.matchesOnDemand(mgr.onDemandRules, enabled: effectiveOnDemand, trusted: TrustedNetworks.active(strict: strictRouting)) else {
                 throw AppIssue(message: "Saved routing policy differs from the requested policy.")
             }
-            manager = mgr; configuredProfile = profile.id; activeMode = mode; protocolName = "WireGuard"; UserDefaults.standard.set("WireGuard", forKey: "last-vpn-adapter")
+            manager = mgr; configuredProfile = profile.id; activeMode = mode; protocolName = "WireGuard"; StorageContext.defaults.set("WireGuard", forKey: "last-vpn-adapter")
             setupStep = "start-wireguard-tunnel"
             try await startRegisteredTunnel(mgr, operation: operationID, secret: secret) {
                 guard let saved = mgr.protocolConfiguration as? NETunnelProviderProtocol else { return false }
@@ -536,11 +609,11 @@ import AppKit
 
     // MARK: Recent lookups (local DNS tunnel only; kept in the tunnel's memory, never saved)
     @Published private(set) var lookups: [DNSQueryEntry] = []
-    @Published private(set) var lookupsOn = UserDefaults.standard.bool(forKey: "dns-lookups-on")
+    @Published private(set) var lookupsOn = StorageContext.defaults.bool(forKey: "dns-lookups-on")
     private var lookupTask: Task<Void, Never>?
     var lookupsAvailable: Bool { localDNSRunning && status == .connected }
     func setLookups(_ on: Bool) {
-        lookupsOn = on; UserDefaults.standard.set(on, forKey: "dns-lookups-on")
+        lookupsOn = on; StorageContext.defaults.set(on, forKey: "dns-lookups-on")
         if !on { lookups = [] }
         pushLookupSetting()
     }
@@ -567,14 +640,14 @@ import AppKit
         lookups = Array((lookups + new).suffix(400))
     }
     // MARK: Optional domain history (counts per domain, collected from the tunnel and kept by the app)
-    @Published private(set) var domainHistoryOn = UserDefaults.standard.bool(forKey: "domain-history-on")
+    @Published private(set) var domainHistoryOn = StorageContext.defaults.bool(forKey: "domain-history-on")
     /// The live "tunnel gate" view also needs the tunnel's per-domain counts, but keeps nothing: it only draws them.
-    @Published private(set) var liveGateOn = UserDefaults.standard.bool(forKey: "live-gate-on")
+    @Published private(set) var liveGateOn = StorageContext.defaults.bool(forKey: "live-gate-on")
     var domainCounting: Bool { domainHistoryOn || liveGateOn }
-    func setLiveGate(_ on: Bool) { liveGateOn = on; UserDefaults.standard.set(on, forKey: "live-gate-on"); pushDomainSetting() }
+    func setLiveGate(_ on: Bool) { liveGateOn = on; StorageContext.defaults.set(on, forKey: "live-gate-on"); pushDomainSetting() }
     /// True while a tunnel that filters DNS is connected: the local DNS tunnel, or a WireGuard tunnel that hosts the DNS filter.
     var domainsAvailable: Bool { status == .connected && (localDNSRunning || (protocolName == "WireGuard" && stats?.dnsCounters != nil)) }
-    func setDomainHistory(_ on: Bool) { domainHistoryOn = on; UserDefaults.standard.set(on, forKey: "domain-history-on"); pushDomainSetting() }
+    func setDomainHistory(_ on: Bool) { domainHistoryOn = on; StorageContext.defaults.set(on, forKey: "domain-history-on"); pushDomainSetting() }
     /// Tells the tunnel to start or stop counting per domain. The tunnel forgets this when it restarts, so it is sent again on every connect.
     func pushDomainSetting() {
         guard domainsAvailable, let session = manager?.connection as? NETunnelProviderSession else { return }
@@ -598,7 +671,16 @@ import AppKit
         guard running, protocolName != "IKEv2", status == .connected, let session = manager?.connection as? NETunnelProviderSession else { return }
         #if os(macOS)
         // A root system extension has its own App Group container, so the snapshot travels in the message.
-        try? session.sendProviderMessage(TunnelDiagnosticRequest.rulesMessage(DNSRuleStore.load())) { _ in }
+        // An unreadable rules file is not "no rules": sending an empty set would switch the tunnel's filtering off without a word.
+        guard let snapshot = DNSRuleStore.loadIfReadable() else {
+            if !unreadableNoted { unreadableNoted = true; record("The app could not read its DNS filter rules file, so it did not send anything to the tunnel (which keeps the rules it already holds).", severity: .error, category: "dns") }
+            return
+        }
+        unreadableNoted = false
+        let encoded = snapshot.encoded(); let identity = snapshot.count > 0 ? DNSRuleSnapshot.identity(ofEncoded: encoded) : ""
+        if identity != rulesSentIdentity || snapshot.count != rulesSent { rulesResends = 0; rulesFailureLogged = false }   // new content gets its own tries
+        rulesSent = snapshot.count; rulesSentIdentity = identity; rulesSentAny = true; rulesResendAt = Date()   // a statistics reply already in flight still carries the old count
+        try? session.sendProviderMessage(TunnelDiagnosticRequest.rulesMessage(encoded: encoded)) { _ in }
         #else
         try? session.sendProviderMessage(TunnelDiagnosticRequest.reloadRules) { _ in }
         #endif
@@ -617,7 +699,9 @@ import AppKit
         var setupStep = "load-preferences"
         let mgr: NETunnelProviderManager
         do {
-            let owned = try await NETunnelProviderManager.loadAllFromPreferences().filter { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID }
+            let all = try await NETunnelProviderManager.loadAllFromPreferences()
+            if await displacesInstalledTunnel(all) { wantedConnection = false; stage = .blocked; message = "A VPN of the installed app is on. UI tests do not connect while it is."; return }
+            let owned = all.filter { ours($0) }
             mgr = owned.first ?? NETunnelProviderManager()
         } catch { wantedConnection = false; stage = .failed; message = "Could not load the saved tunnel configuration. Retry after unlocking the device."; return }
         let oldProtocol = mgr.protocolConfiguration?.copy() as? NEVPNProtocol
@@ -627,7 +711,7 @@ import AppKit
             setupStep = "validate-resolver"
             let url = try DNSService.endpoint(resolver)
             let bootstrap = bootstrapAddresses.isEmpty ? nil : try ResolverBootstrap.validated(bootstrapAddresses)
-            let secret = try JSONEncoder().encode(TunnelSecret(wireguard: "", resolver: url.absoluteString, mode: .vpnFirst, resolverBootstrapAddresses: bootstrap, runtime: "dnsOnly", filtering: filtering, fallbackResolver: fallbackDNS?.endpoint, fallbackBootstrapAddresses: (fallbackDNS?.bootstrap.isEmpty ?? true) ? nil : fallbackDNS?.bootstrap))
+            filteringKnown = filtering; let secret = try JSONEncoder().encode(TunnelSecret(wireguard: "", resolver: url.absoluteString, mode: .vpnFirst, resolverBootstrapAddresses: bootstrap, runtime: "dnsOnly", filtering: filtering, fallbackResolver: fallbackDNS?.endpoint, fallbackBootstrapAddresses: (fallbackDNS?.bootstrap.isEmpty ?? true) ? nil : fallbackDNS?.bootstrap))
             let native = NEVPNManager.shared(); try await native.loadFromPreferences()
             guard ![NEVPNStatus.connected, .connecting, .reasserting, .disconnecting].contains(native.connection.status) else { throw AppIssue(message: "Another VPN is active. Disconnect it first; only one tunnel can run.") }
             stage = .preparing
@@ -639,9 +723,9 @@ import AppKit
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = providerID; proto.serverAddress = "Local DNS tunnel"
             proto.passwordReference = try Vault.reference("active-tunnel")
-            proto.providerConfiguration = ["profileID": "dns-only", "mode": RoutingMode.vpnFirst.rawValue, "runtime": "dnsOnly"]
+            proto.providerConfiguration = StorageContext.tagged(["profileID": "dns-only", "mode": RoutingMode.vpnFirst.rawValue, "runtime": "dnsOnly"])
             proto.disconnectOnSleep = false; proto.includeAllNetworks = false
-            mgr.protocolConfiguration = proto; mgr.localizedDescription = "VayuSetu · Local DNS"
+            mgr.protocolConfiguration = proto; mgr.localizedDescription = Self.entryPrefix + "Local DNS"
             mgr.isEnabled = true; mgr.isOnDemandEnabled = false; mgr.onDemandRules = []
             try await mgr.saveToPreferences()
             try await mgr.loadFromPreferences()
@@ -668,6 +752,10 @@ import AppKit
         }
     }
     func connectIKEv2(_ draft: ManualVPNDraft, strict: Bool, allowLAN: Bool) async {
+        // IKEv2 uses the one system-wide native entry, which a UI-test run cannot keep apart from the installed app's.
+        #if DEBUG
+        guard !StorageContext.isActive else { message = "IKEv2 is not available during UI tests."; return }
+        #endif
         guard Self.available, !busy, !running else { message = "Disconnect the current VPN before starting IKEv2."; return }
         busy = true; defer { busy = false }
         let native = NEVPNManager.shared()
@@ -702,7 +790,7 @@ import AppKit
             guard lifecycleID == operation else { throw CancellationError() }
             // Disable only this app's other adapters, preventing competing on-demand reconnects.
             setupStep = "disable-wireguard-on-demand"
-            for other in try await NETunnelProviderManager.loadAllFromPreferences() where (other.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID {
+            for other in try await NETunnelProviderManager.loadAllFromPreferences() where ours(other) {
                 guard [.disconnected, .invalid].contains(other.connection.status) else {
                     throw AppIssue(message: "The WireGuard adapter has not finished stopping. IKEv2 was not started.")
                 }
@@ -731,7 +819,7 @@ import AppKit
                   saved.serverAddress == draft.server, saved.remoteIdentifier == draft.remoteIdentifier,
                   saved.includeAllNetworks == strict, RoutingSecurityPolicy.matches(saved, strict: strict, allowLAN: allowLAN), native.isEnabled else { throw AppIssue(message: "The saved IKEv2 policy differs from the requested configuration.") }
             manager = native; configuredProfile = draft.id; protocolName = "IKEv2"; activeMode = nil
-            UserDefaults.standard.set("IKEv2", forKey: "last-vpn-adapter")
+            StorageContext.defaults.set("IKEv2", forKey: "last-vpn-adapter")
             wantedConnection = true; retryAttempt = 0; evidence = []
             setupStep = "start-native-tunnel"
             try await startRegisteredTunnel(native, operation: operation) {
@@ -819,7 +907,7 @@ import AppKit
         guard !busy else { throw AppIssue(message: "Finish the current VPN operation before repair.") }
         if running { await disconnect() }
         wantedConnection = false; retryTask?.cancel(); watchdog?.cancel()
-        let owned = try await NETunnelProviderManager.loadAllFromPreferences().filter { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID }
+        let owned = try await NETunnelProviderManager.loadAllFromPreferences().filter { ours($0) }
         for item in owned {
             item.isOnDemandEnabled = false; item.isEnabled = false
             try await item.saveToPreferences(); item.connection.stopVPNTunnel()
@@ -842,13 +930,14 @@ import AppKit
         busy = true; defer { busy = false }
         do {
             let all = try await NETunnelProviderManager.loadAllFromPreferences()
-            for item in all where (item.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID {
+            for item in all where ours(item) {
                 item.isOnDemandEnabled = false; item.isEnabled = false
                 try await item.saveToPreferences(); item.connection.stopVPNTunnel()
                 try await item.removeFromPreferences()
             }
-            let native = NEVPNManager.shared(); try await native.loadFromPreferences()
-            if native.localizedDescription?.hasPrefix("VayuSetu IKEv2 · ") == true { native.isOnDemandEnabled = false; native.isEnabled = false; try await native.saveToPreferences(); native.connection.stopVPNTunnel(); try await native.removeFromPreferences() }
+            // A UI-test run never touches the installed app's native IKEv2 entry.
+            let native = NEVPNManager.shared(); if !StorageContext.isActive { try await native.loadFromPreferences() }
+            if !StorageContext.isActive, native.localizedDescription?.hasPrefix("VayuSetu IKEv2 · ") == true { native.isOnDemandEnabled = false; native.isEnabled = false; try await native.saveToPreferences(); native.connection.stopVPNTunnel(); try await native.removeFromPreferences() }
             try Vault.delete("active-tunnel")
             manager = nil; configuredProfile = nil; activeMode = nil; status = .invalid; stats = nil; stage = .disconnected
             finishSession(totals: nil); record("Emergency reset removed managed VPN configurations")

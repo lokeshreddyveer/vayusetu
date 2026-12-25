@@ -11,9 +11,9 @@ command-line tools, `swift test` cannot find XCTest and `xcodebuild` refuses to 
 
 - the version configuration checks (below);
 - the core package tests, the Go DNS filter tests and formatting, the Swift DNS runtime checks, and the Mac type check (the core module is rebuilt first so it cannot be stale);
-- the iPhone compile check (`xcodebuild`, no signing);
+- the iPhone compile checks (`xcodebuild`, no signing): the app, and the tunnel scheme in Release, which builds the Go library;
 - the signed disk image: stapled ticket, Gatekeeper, SHA-256 against the recorded file, app and extension signatures, bundle identifier, build number against the file name,
-  extension versions, no diagnostic switches in the binary, and a note on which tunnel extension macOS has activated compared with the one this build carries.
+  extension versions, the Go version embedded in the tunnel extension equal to the pinned toolchain, no diagnostic switches in the binary, and a note on which tunnel extension macOS has activated compared with the one this build carries.
 
 The exit status is 0 only when nothing failed **and nothing was skipped**; skipping a step (`--skip-ios`, `--skip-build`) exits 2 and says so.
 

@@ -1,0 +1,444 @@
+{
+ "normalize": [
+  {
+   "input": "ADS.Example.COM.",
+   "host": "ads.example.com"
+  },
+  {
+   "input": "bücher.example.org",
+   "host": "xn--bcher-kva.example.org"
+  },
+  {
+   "input": " Example.com ",
+   "host": "example.com"
+  }
+ ],
+ "cases": [
+  {
+   "name": "specific allow inside a blocked parent",
+   "rules": [
+    {
+     "domain": "example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "cdn.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "example.com": "block",
+    "www.example.com": "block",
+    "cdn.example.com": "allow",
+    "img.cdn.example.com": "allow",
+    "example.org": "none"
+   }
+  },
+  {
+   "name": "deeper block under an allowed name",
+   "rules": [
+    {
+     "domain": "example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "cdn.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "ads.cdn.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "ads.cdn.example.com": "block",
+    "x.ads.cdn.example.com": "block",
+    "cdn.example.com": "allow",
+    "img.cdn.example.com": "allow",
+    "www.example.com": "block"
+   }
+  },
+  {
+   "name": "equally specific conflict resolves to allow",
+   "rules": [
+    {
+     "domain": "a.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "a.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "a.example.com": "allow",
+    "x.a.example.com": "allow",
+    "b.example.com": "none"
+   }
+  },
+  {
+   "name": "exact block against subdomain allow of the same name",
+   "rules": [
+    {
+     "domain": "a.example.com",
+     "action": "block",
+     "scope": "exact",
+     "tier": "list"
+    },
+    {
+     "domain": "a.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "a.example.com": "allow",
+    "x.a.example.com": "allow"
+   }
+  },
+  {
+   "name": "subdomain block against exact allow of the same name",
+   "rules": [
+    {
+     "domain": "a.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "a.example.com",
+     "action": "allow",
+     "scope": "exact",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "a.example.com": "allow",
+    "x.a.example.com": "block"
+   }
+  },
+  {
+   "name": "exact block leaves subdomains alone (hosts-file line)",
+   "rules": [
+    {
+     "domain": "a.example.com",
+     "action": "block",
+     "scope": "exact",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "a.example.com": "block",
+    "x.a.example.com": "none",
+    "example.com": "none"
+   }
+  },
+  {
+   "name": "subdomain boundary",
+   "rules": [
+    {
+     "domain": "example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "notexample.com": "none",
+    "example.com.example.org": "none",
+    "www.example.com": "block",
+    "wexample.com": "none"
+   }
+  },
+  {
+   "name": "user allow beats a more specific list block",
+   "rules": [
+    {
+     "domain": "ads.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "user"
+    }
+   ],
+   "expect": {
+    "ads.example.com": "allow",
+    "x.ads.example.com": "allow",
+    "example.com": "allow"
+   }
+  },
+  {
+   "name": "user block beats a more specific list allow",
+   "rules": [
+    {
+     "domain": "ads.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "user"
+    }
+   ],
+   "expect": {
+    "ads.example.com": "block",
+    "www.example.com": "block"
+   }
+  },
+  {
+   "name": "user rules: most specific wins, tie allows",
+   "rules": [
+    {
+     "domain": "example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "user"
+    },
+    {
+     "domain": "cdn.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "user"
+    },
+    {
+     "domain": "cdn.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "user"
+    }
+   ],
+   "expect": {
+    "example.com": "block",
+    "cdn.example.com": "allow",
+    "img.cdn.example.com": "allow",
+    "www.example.com": "block"
+   }
+  },
+  {
+   "name": "user rule against list rule for the same name",
+   "rules": [
+    {
+     "domain": "a.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "a.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "user"
+    }
+   ],
+   "expect": {
+    "a.example.com": "block",
+    "x.a.example.com": "block"
+   }
+  },
+  {
+   "name": "user rule does not hide list rules elsewhere",
+   "rules": [
+    {
+     "domain": "ads.example.org",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "user"
+    }
+   ],
+   "expect": {
+    "ads.example.org": "block",
+    "www.example.com": "allow",
+    "example.net": "none"
+   }
+  },
+  {
+   "name": "nested exceptions",
+   "rules": [
+    {
+     "domain": "a.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "b.a.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "c.b.a.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "a.example.com": "block",
+    "x.a.example.com": "block",
+    "b.a.example.com": "allow",
+    "x.b.a.example.com": "allow",
+    "c.b.a.example.com": "block",
+    "d.c.b.a.example.com": "block"
+   }
+  },
+  {
+   "name": "punycode names are ordinary names",
+   "rules": [
+    {
+     "domain": "xn--bcher-kva.example.org",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "shop.xn--bcher-kva.example.org",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "xn--bcher-kva.example.org": "block",
+    "www.xn--bcher-kva.example.org": "block",
+    "shop.xn--bcher-kva.example.org": "allow"
+   }
+  },
+  {
+   "name": "no rules match",
+   "rules": [
+    {
+     "domain": "example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "example.org": "none",
+    "com": "none"
+   }
+  },
+  {
+   "name": "the same allow in both tiers",
+   "rules": [
+    {
+     "domain": "example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "user"
+    },
+    {
+     "domain": "cdn.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "user"
+    },
+    {
+     "domain": "cdn.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "example.com": "block",
+    "cdn.example.com": "allow",
+    "img.cdn.example.com": "allow",
+    "www.example.com": "block"
+   }
+  },
+  {
+   "name": "user allow and list allow of a parent with a list block below",
+   "rules": [
+    {
+     "domain": "example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "user"
+    },
+    {
+     "domain": "example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "ads.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "ads.example.com": "allow",
+    "example.com": "allow",
+    "x.ads.example.com": "allow"
+   }
+  },
+  {
+   "name": "exact user rules",
+   "rules": [
+    {
+     "domain": "a.example.com",
+     "action": "block",
+     "scope": "exact",
+     "tier": "user"
+    },
+    {
+     "domain": "a.example.com",
+     "action": "allow",
+     "scope": "sub",
+     "tier": "list"
+    },
+    {
+     "domain": "b.example.com",
+     "action": "allow",
+     "scope": "exact",
+     "tier": "user"
+    },
+    {
+     "domain": "b.example.com",
+     "action": "block",
+     "scope": "sub",
+     "tier": "list"
+    }
+   ],
+   "expect": {
+    "a.example.com": "block",
+    "x.a.example.com": "allow",
+    "b.example.com": "allow",
+    "x.b.example.com": "block"
+   }
+  }
+ ]
+}

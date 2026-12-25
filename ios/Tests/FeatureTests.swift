@@ -25,6 +25,12 @@ import Foundation
         object["sealed"] = bytes.base64EncodedString()
         let corrupt = try JSONSerialization.data(withJSONObject: object)
         rejects("modified ciphertext") { _ = try BackupCrypto.decrypt(corrupt, password: password) }
+        // A newer envelope version is named as such with the right password, not blamed on the password
+        var newer = try JSONSerialization.jsonObject(with: encrypted) as! [String: Any]; newer["version"] = 2
+        do { _ = try BackupCrypto.decrypt(JSONSerialization.data(withJSONObject: newer), password: password); fatalError("newer version accepted") }
+        catch { check((error as? AppIssue)?.message.contains("newer version") == true && !((error as? AppIssue)?.message.contains("password") ?? true), "newer envelope version") }
+        do { _ = try BackupCrypto.decrypt(Data("not json".utf8), password: password); fatalError("garbage accepted") }
+        catch { check((error as? AppIssue)?.message.contains("not a VayuSetu backup") == true, "garbage input") }
         object["rounds"] = 4_000_000_000
         rejects("unbounded KDF") { _ = try BackupCrypto.decrypt(JSONSerialization.data(withJSONObject: object), password: password) }
         // A name the app accepts (80 characters, here 3 bytes each) must also survive a backup
