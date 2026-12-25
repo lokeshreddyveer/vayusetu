@@ -18,7 +18,7 @@ It does not sell a VPN service and runs no servers of its own. You bring the Wir
 - **Three protections, one place.** VPN, encrypted DNS and Safari ad blocking can be used alone or combined.
 - **Honest status.** A switch turns green only when VayuSetu has seen evidence that the protection works. Checks say what they observed, and what no app can prove.
 
-> **Status.** VayuSetu 1.0 is working software under active development. The Mac build is signed and notarized by Apple, and VPN, encrypted DNS, and the two combined have been tested on a real Mac. The Mac DMG from GitHub releases is the only download. VayuSetu has not had an independent security audit. The newest Mac features (the network filter's lists, modes, map and connection card, and the Security Center) are covered by automated tests and used daily, but have not been proven against heavy real-world traffic; each is marked below. See [What VayuSetu cannot do](#what-vayusetu-cannot-do).
+> **Status.** VayuSetu 1.0 is working software under active development. The Mac build is signed and notarized by Apple, and VPN, encrypted DNS, and the two combined have been tested on a real Mac. The Mac DMG from GitHub releases is the public download; the iPhone app is available only through TestFlight. VayuSetu has not had an independent security audit. The newest Mac features (the network filter's lists, modes, map and connection card, and the Security Center) are covered by automated tests and used daily, but have not been proven against heavy real-world traffic; each is marked below. See [What VayuSetu cannot do](#what-vayusetu-cannot-do).
 
 ## Contents
 
@@ -29,7 +29,7 @@ It does not sell a VPN service and runs no servers of its own. You bring the Wir
 | Platform | Requirements | Status |
 |---|---|---|
 | **Mac** | macOS 14 or later, Apple Silicon or Intel | [Download the latest DMG](../../releases/latest). Developer ID signed and notarized by Apple. |
-| **iPhone** | iOS 17 or later | Not distributed. The Mac DMG from GitHub releases is the only download. |
+| **iPhone** | iOS 17 or later | TestFlight only, by invitation. It is not on the App Store. |
 
 **Installing on the Mac**
 
