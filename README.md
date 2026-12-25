@@ -5,9 +5,9 @@
 
 <p align="center">
   <a href="../../releases/latest"><b>Download for Mac</b></a> ·
-  <a href="https://lokeshreddyveer.github.io/vayusetu/">Website</a> ·
-  <a href="https://lokeshreddyveer.github.io/vayusetu/privacy.html">Privacy policy</a> ·
-  <a href="https://lokeshreddyveer.github.io/vayusetu/support.html">Support</a>
+  <a href="https://reddyapps.app/apps/vayusetu">Website</a> ·
+  <a href="https://reddyapps.app/apps/vayusetu/privacy">Privacy policy</a> ·
+  <a href="https://reddyapps.app/apps/vayusetu/support">Support</a>
 </p>
 
 **VayuSetu is a VPN client, an encrypted-DNS app and an ad blocker for iPhone and Mac, built to tell you the truth about what it is doing.**
@@ -18,7 +18,7 @@ It does not sell a VPN service and runs no servers of its own. You bring the Wir
 - **Three protections, one place.** VPN, encrypted DNS and Safari ad blocking can be used alone or combined.
 - **Honest status.** A switch turns green only when VayuSetu has seen evidence that the protection works. Checks say what they observed, and what no app can prove.
 
-> **Status.** VayuSetu 1.0 is working software under active development. The Mac build is signed and notarized by Apple, and VPN, encrypted DNS, and the two combined have been tested on a real Mac. The iPhone app was submitted to App Review and is waiting on a store requirement: Apple only accepts VPN apps from an organization developer account, so its release path is being decided. VayuSetu has not had an independent security audit. The newest Mac features (the network filter's lists, modes, map and connection card, and the Security Center) are covered by automated tests and used daily, but have not been proven against heavy real-world traffic; each is marked below. See [What VayuSetu cannot do](#what-vayusetu-cannot-do).
+> **Status.** VayuSetu 1.0 is working software under active development. The Mac build is signed and notarized by Apple, and VPN, encrypted DNS, and the two combined have been tested on a real Mac. The Mac DMG from GitHub releases is the only download. VayuSetu has not had an independent security audit. The newest Mac features (the network filter's lists, modes, map and connection card, and the Security Center) are covered by automated tests and used daily, but have not been proven against heavy real-world traffic; each is marked below. See [What VayuSetu cannot do](#what-vayusetu-cannot-do).
 
 ## Contents
 
@@ -29,7 +29,7 @@ It does not sell a VPN service and runs no servers of its own. You bring the Wir
 | Platform | Requirements | Status |
 |---|---|---|
 | **Mac** | macOS 14 or later, Apple Silicon or Intel | [Download the latest DMG](../../releases/latest). Developer ID signed and notarized by Apple. |
-| **iPhone** | iOS 17 or later | Submitted to App Review; release is waiting on the organization-account requirement for VPN apps. |
+| **iPhone** | iOS 17 or later | Not distributed. The Mac DMG from GitHub releases is the only download. |
 
 **Installing on the Mac**
 
@@ -246,7 +246,7 @@ How it stays honest:
 
 The **Network** page is for people who want to know, and decide, what their Mac connects to. It is in the same spirit as tools such as Little Snitch, LuLu and TinyShield, and it follows the same rule as the rest of VayuSetu: **no servers, no accounts, no analytics**. Everything it learns stays on your Mac.
 
-It is a separate macOS system extension that you approve once. It is part of the download from GitHub, not the Mac App Store build. Switch it on at the top of the page; switch it off there at any time. VayuSetu's own connections and loopback traffic are never filtered.
+It is a separate macOS system extension that you approve once. It is part of the download from GitHub. Switch it on at the top of the page; switch it off there at any time. VayuSetu's own connections and loopback traffic are never filtered.
 
 ### What it can see, and what it cannot
 
@@ -385,7 +385,7 @@ VayuSetu has no accounts, no analytics and no tracking, and it runs no servers. 
 | You press Check now under "Check that answers are genuine" | Your own resolver, asked for three well-known names (Cloudflare, Google and Quad9 each publish their own) |
 | You run the adblock test | The ad and tracker hosts it tests, to see whether they are blocked |
 
-Credentials live in the Keychain. Connection logs and traffic history are optional, stay on the device, and can be cleared at any time. Backups are encrypted with a password you choose. Read the full [privacy policy](https://lokeshreddyveer.github.io/vayusetu/privacy.html).
+Credentials live in the Keychain. Connection logs and traffic history are optional, stay on the device, and can be cleared at any time. Backups are encrypted with a password you choose. Read the full [privacy policy](https://reddyapps.app/apps/vayusetu/privacy).
 
 ## What VayuSetu cannot do
 
@@ -441,7 +441,7 @@ The source is published here so you can read and review how VayuSetu works. It i
 
 ## Support
 
-Questions, bug reports or feature requests: **contact@lokeshreddy.dev**, or see the [support page](https://lokeshreddyveer.github.io/vayusetu/support.html).
+Questions, bug reports or feature requests: **contact@reddyapps.app**, or see the [support page](https://reddyapps.app/apps/vayusetu/support).
 
 ## Credits and legal
 
